@@ -1,8 +1,9 @@
 /**
- * upload_kicad_project: which files go into the zip (the KiCad plugin's own
- * list), the refusals (outside the folder, over 50 MB, several projects), and
- * the import call (multipart, Idempotency-Key, the same key on a retry),
- * and local-only dry-run previews of the same file collection.
+ * upload_project with a KiCad project: which files go into the zip (the KiCad
+ * plugin's own list), the refusals (outside the folder, over 50 MB, several
+ * projects), and the import call (multipart, Idempotency-Key, the same key on
+ * a retry), and local-only dry-run previews of the same file collection.
+ * Boards from other tools: upload-boards.test.ts.
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import path from "node:path";
 import { Auth } from "../src/auth.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { collectProject, locateProject } from "../src/kicad-files.ts";
-import { uploadKicadProject } from "../src/local-tools.ts";
+import { uploadProject } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { buildZip } from "../src/zip.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
@@ -207,7 +208,7 @@ test("dry_run previews the collection without authentication, network requests o
   const bearer = t.mock.method(auth, "bearer", async () => { throw new Error("Preview must not authenticate"); });
   const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("Preview must not use the network"); });
 
-  const res = await uploadKicadProject({ config, auth }, { path: root, dry_run: true });
+  const res = await uploadProject({ config, auth }, { path: root, dry_run: true });
   assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
   const out = res.structuredContent as {
     dry_run: boolean; preview: { root: string; files: Array<{ path: string; bytes: number }>; fileCount: number; bytes: number };
@@ -234,7 +235,7 @@ test("invalid dry_run values are refused before authentication or upload", async
   const bearer = t.mock.method(ctx.auth, "bearer", async () => { throw new Error("Invalid preview arguments must not authenticate"); });
   const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("Invalid preview arguments must not upload"); });
   for (const dry_run of ["true", "false", null, 1, {}, []]) {
-    const res = await uploadKicadProject(ctx, { path: "/not-needed", dry_run });
+    const res = await uploadProject(ctx, { path: "/not-needed", dry_run });
     assert.equal(res.isError, true);
     assert.equal((res.structuredContent as { code: string }).code, "bad_dry_run");
   }
@@ -252,7 +253,7 @@ for (const scenario of ["ambiguous", "unsafe", "too_large"] as const) {
     const ctx = ctxFor("http://127.0.0.1:9/mcp");
     const bearer = t.mock.method(ctx.auth, "bearer", async () => { throw new Error("Preview must not authenticate"); });
     const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("Preview must not use the network"); });
-    const res = await uploadKicadProject(ctx, { path: root, dry_run: true });
+    const res = await uploadProject(ctx, { path: root, dry_run: true });
     assert.equal(res.isError, true);
     assert.equal((res.structuredContent as { code: string }).code, codes[scenario]);
     assert.equal(bearer.mock.callCount(), 0);
@@ -266,13 +267,14 @@ for (const dry_run of [undefined, false]) {
     closers.push(fake.close);
     const root = await makeProject();
     const ctx = ctxFor(fake.mcpUrl);
-    const preview = await uploadKicadProject(ctx, { path: root, dry_run: true });
+    const preview = await uploadProject(ctx, { path: root, dry_run: true });
     assert.equal(fake.requests.length, 0, "preview sends nothing even when signed in");
-    const res = await uploadKicadProject(ctx, { path: root, ...(dry_run === undefined ? {} : { dry_run }) });
+    const res = await uploadProject(ctx, { path: root, ...(dry_run === undefined ? {} : { dry_run }) });
     assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
-    const out = res.structuredContent as { project: { id: string }; webUrl: string; uploaded: { files: string[] } };
+    const out = res.structuredContent as { project: { id: string }; webUrl: string; format: string; uploaded: { files: string[] } };
     assert.equal(out.project.id, "prj_123");
     assert.equal(out.webUrl, `${fake.url}/p/prj_123`);
+    assert.equal(out.format, "kicad");
     assert.deepEqual(out.uploaded.files, EXPECTED);
     assert.ok(!("dry_run" in out) && !("preview" in out), "normal upload results keep their existing shape");
     assert.deepEqual((preview.structuredContent as { preview: { files: Array<{ path: string }> } }).preview.files.map((f) => f.path), out.uploaded.files);
@@ -295,13 +297,13 @@ test("an upload recollects files changed after a preview", async () => {
   const root = await makeProject();
   const ctx = ctxFor(fake.mcpUrl);
   await write(root, ".heypcbignore", "libs/my.pretty/C.kicad_mod\n");
-  const preview = await uploadKicadProject(ctx, { path: root, dry_run: true });
+  const preview = await uploadProject(ctx, { path: root, dry_run: true });
   const before = (preview.structuredContent as { preview: { files: Array<{ path: string }> } }).preview.files;
   assert.ok(!before.some((f) => f.path === "libs/my.pretty/C.kicad_mod"));
 
   await write(root, ".heypcbignore", "");
   await write(root, "libs/my.pretty/R.kicad_mod", "(footprint Updated)\n");
-  const uploaded = await uploadKicadProject(ctx, { path: root });
+  const uploaded = await uploadProject(ctx, { path: root });
   assert.equal(uploaded.isError, undefined);
   assert.deepEqual((uploaded.structuredContent as { uploaded: { files: string[] } }).uploaded.files, EXPECTED);
   const req = fake.requests.find((r) => r.path === "/v1/projects/import")!;
@@ -321,7 +323,7 @@ test("a 503 that wrote nothing is sent again with the SAME key; a timeout is nev
   });
   closers.push(fake.close);
   const root = await makeProject();
-  const res = await uploadKicadProject(ctxFor(fake.mcpUrl), { path: root, name: "LED blinker" });
+  const res = await uploadProject(ctxFor(fake.mcpUrl), { path: root, name: "LED blinker" });
   assert.equal((res.structuredContent as { project: { id: string } }).project.id, "prj_retry");
   const keys = fake.requests.filter((r) => r.path === "/v1/projects/import").map((r) => r.headers["idempotency-key"]);
   assert.equal(keys.length, 2);
@@ -332,7 +334,7 @@ test("a 503 that wrote nothing is sent again with the SAME key; a timeout is nev
     importAnswers: [{ status: 504, body: { ok: false, code: "import_timeout", error: "The design engine may still be importing this file.", fix: "Check your boards in a moment.", retryable: true } }],
   });
   closers.push(timedOut.close);
-  const late = await uploadKicadProject(ctxFor(timedOut.mcpUrl), { path: root });
+  const late = await uploadProject(ctxFor(timedOut.mcpUrl), { path: root });
   assert.equal((late.structuredContent as { code: string }).code, "import_timeout");
   assert.equal(timedOut.requests.filter((r) => r.path === "/v1/projects/import").length, 1, "a timeout may have imported it: never sent twice");
 
@@ -341,7 +343,7 @@ test("a 503 that wrote nothing is sent again with the SAME key; a timeout is nev
     importAnswers: [{ status: 402, body: { ok: false, code: "project_limit", error: "Your plan's boards are used up.", fix: "Upgrade in Settings → Plan & billing.", retryable: false } }],
   });
   closers.push(refusing.close);
-  const refused = await uploadKicadProject(ctxFor(refusing.mcpUrl), { path: root });
+  const refused = await uploadProject(ctxFor(refusing.mcpUrl), { path: root });
   assert.equal(refused.isError, true);
   assert.equal((refused.structuredContent as { code: string }).code, "project_limit");
   assert.equal((refused.structuredContent as { fix: string }).fix, "Upgrade in Settings → Plan & billing.");
