@@ -508,7 +508,14 @@ export class Workspaces {
 
   async forProject(id: string): Promise<Workspace | null> {
     const known = this.open.get(id);
-    if (known) return known;
+    if (known) {
+      const current = await Workspace.load(known.root);
+      if (!current || current.state.projectId !== id || current.state.apiBase !== this.apiBase) {
+        this.open.delete(id);
+        return null;
+      }
+      return known;
+    }
     const root = (await this.index())[this.key(id)];
     if (typeof root !== "string") return null;
     const ws = await Workspace.load(root);
@@ -519,15 +526,30 @@ export class Workspaces {
 
   /** The same Workspace object for a folder this process already opened (so its lock is shared). */
   async adopt(ws: Workspace): Promise<Workspace> {
+    for (const [id, open] of this.open) {
+      if (open.root === ws.root && id !== ws.state.projectId) this.open.delete(id);
+    }
     const known = this.open.get(ws.state.projectId);
     if (known && known.root === ws.root) {
       known.state = ws.state;
-      return known;
+      ws = known;
+    } else {
+      this.open.set(ws.state.projectId, ws);
     }
-    this.open.set(ws.state.projectId, ws);
     const idx = await this.index();
-    if (idx[this.key(ws.state.projectId)] !== ws.root) {
-      idx[this.key(ws.state.projectId)] = ws.root;
+    const key = this.key(ws.state.projectId);
+    let changed = false;
+    for (const [indexed, root] of Object.entries(idx)) {
+      if (root === ws.root && indexed !== key) {
+        delete idx[indexed];
+        changed = true;
+      }
+    }
+    if (idx[key] !== ws.root) {
+      idx[key] = ws.root;
+      changed = true;
+    }
+    if (changed) {
       await fsp.mkdir(path.dirname(this.indexFile), { recursive: true, mode: 0o700 });
       await fsp.writeFile(this.indexFile, JSON.stringify(idx, null, 2) + "\n", { mode: 0o600 });
     }
