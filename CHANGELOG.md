@@ -9,6 +9,11 @@ agent will notice.
 
 ### This package
 
+- **`upload_project` accepts existing KiCad project ZIPs.** Archives are
+  validated entirely in memory and repacked with only the selected project
+  files, so unsafe paths, links, ambiguous projects, unsupported compression
+  and archive bombs are refused without extraction. Root-level projects and
+  one wrapper folder are supported, including local-only `dry_run` previews.
 - **`upload_project` takes boards from Altium, Eagle and EasyEDA.** It was
   `upload_kicad_project`, which refused anything but KiCad (`not_kicad`).
   An Altium `.PcbDoc`, an Eagle or KiCad 3 `.brd`, an EasyEDA `.json` or an

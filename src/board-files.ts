@@ -32,7 +32,10 @@ import { refusal, RefusalError } from "./refusal.ts";
 
 export type BoardFormat = "altium" | "eagle" | "easyeda";
 /** What a path names: a KiCad project, or another tool's board file or Altium project (`file`). */
-export type UploadTarget = { format: "kicad"; root: string; stem: string } | { format: BoardFormat; root: string; stem: string; file: string };
+export type UploadTarget =
+  | { format: "kicad"; root: string; stem: string }
+  | { format: "kicad_zip"; root: string; stem: string; file: string }
+  | { format: BoardFormat; root: string; stem: string; file: string };
 export type BoardCollection = Collection & { zip: boolean };
 
 const BOARD_FILES: Array<[RegExp, BoardFormat]> = [
@@ -48,7 +51,7 @@ const DOCUMENT_PATH = /^\s*DocumentPath\s*=\s*(.+?)\s*$/gim;
 const ALTIUM_DOCS: Record<string, string> = { ".pcbdoc": "board", ".schdoc": "schematic" };
 
 const PATH_FIX =
-  "Pass the project's folder, or its file: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb or .PcbDoc, an Eagle .brd, or an EasyEDA .json / .epro.";
+  "Pass the project's folder, a KiCad project .zip, or its file: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb or .PcbDoc, an Eagle .brd, or an EasyEDA .json / .epro.";
 
 const formatOf = (lower: string): BoardFormat | null => BOARD_FILES.find(([re]) => re.test(lower))?.[1] ?? null;
 const isProject: NameTest = (lower) => ALTIUM_PROJECT.test(lower);
@@ -58,6 +61,9 @@ function fileTarget(abs: string): UploadTarget {
   const name = path.basename(abs);
   const lower = name.toLowerCase();
   const stem = name.replace(/\.[^.]+$/, "");
+  if (lower.endsWith(".zip")) {
+    return { format: "kicad_zip", root: path.dirname(abs), stem, file: abs };
+  }
   if (isProject(lower)) return { format: "altium", root: path.dirname(abs), stem, file: abs };
   const format = formatOf(lower);
   if (format) return { format, root: path.dirname(abs), stem, file: abs };
