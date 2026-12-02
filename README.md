@@ -80,7 +80,7 @@ codex mcp add heypcb -- npx -y @heypcb/mcp && npx -y @heypcb/mcp login
 | Install | nothing | Node.js 18+ |
 | All HeyPCB tools | ✅ | ✅ |
 | Work on a KiCad project in its own folder, edits synced back | ❌ | ✅ `open_kicad_project` |
-| Upload a copy of a KiCad project, or an Altium, Eagle or EasyEDA board, from your disk | ❌ | ✅ `upload_project` |
+| Upload a copy of a KiCad project folder/ZIP, or an Altium, Eagle or EasyEDA board, from your disk | ❌ | ✅ `upload_project` |
 | Save Gerbers, BOM, CPL, STEP to a folder | ❌ | ✅ `save_export` |
 | HeyPCB parts in the project's own libraries | ❌ | Awaiting the parts-assets API |
 | KiCad's own DRC/ERC and exports, free and offline | ❌ | ✅ `check_local`, `export_local` |
@@ -213,7 +213,7 @@ logic of its own. It adds the tools that need your files:
 | Tool | What it does |
 |---|---|
 | `open_kicad_project` | Binds a KiCad project folder on this computer to one HeyPCB project, so every HeyPCB tool works on it and its edits land back in the folder ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
-| `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder is zipped (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
+| `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
 | `install_parts` (not advertised) | Refuses before writing until the server exposes a supported parts-assets API. |
@@ -246,6 +246,30 @@ collection checks as an upload. It needs no sign-in, makes no network requests
 or file writes, and creates no online project or workspace binding. It describes
 the files as they are now: a later upload collects them again. Omit `dry_run`
 or set it to `false` to upload normally.
+
+### Upload an existing KiCad ZIP
+
+Pass a `.zip` made by `save_export` or another KiCad project archive directly:
+
+```json
+{
+  "path": "~/Downloads/shared-project.zip",
+  "dry_run": true
+}
+```
+
+The project may be at the archive root or inside one wrapper folder. The ZIP
+must contain one project; several `.kicad_pro`/`.kicad_pcb` projects are
+refused with their candidates. Stored and deflated, unencrypted entries are
+supported. Unsafe or duplicate paths, links, unsupported compression, names
+over 1,024 bytes, more than 4,096 entries, an entry over 50 MiB, an archive
+over 100 MiB, or more than 100 MiB uncompressed are refused.
+
+The archive is inspected entirely in memory. HeyPCB never extracts it into
+your folders and never uploads it unchanged: the tool follows the selected
+schematic and local-library references, applies `.heypcbignore` and the normal
+backup/model exclusions, then builds a fresh ZIP containing only those files.
+The final upload remains limited to 50 MiB.
 
 ### 1. Sign in (once per computer)
 
@@ -329,6 +353,7 @@ In `claude_desktop_config.json` (Settings → Developer → Edit Config):
 Ask your agent, for example:
 
 - "Upload my KiCad project at `~/boards/sensor` to HeyPCB and run the full check."
+- "Preview and upload the KiCad project ZIP at `~/Downloads/sensor.zip`."
 - "Upload my Altium board `~/altium/lamp/lamp.PcbDoc` to HeyPCB and show me its tracks."
 - "Save the Gerbers and BOM for that project into `~/boards/sensor/fab`."
 - "Open my KiCad project at `~/boards/sensor`, add a 3.3 V LDO and route the board."

@@ -14,7 +14,7 @@ import path from "node:path";
 import { Auth } from "../src/auth.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { collectProject, locateProject } from "../src/kicad-files.ts";
-import { uploadProject } from "../src/local-tools.ts";
+import { saveExport, uploadProject } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { buildZip } from "../src/zip.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
@@ -59,6 +59,22 @@ async function makeProject(): Promise<string> {
   await write(root, "_autosave-board.kicad_pcb", "autosave");
   await write(root, "notes.txt", "notes");
   return root;
+}
+
+async function zipProject(root: string, wrapper = ""): Promise<string> {
+  const files: Array<{ path: string; data: Buffer }> = [];
+  const visit = async (dir: string, prefix = "") => {
+    for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) await visit(full, rel);
+      else files.push({ path: wrapper ? `${wrapper}/${rel}` : rel, data: await fsp.readFile(full) });
+    }
+  };
+  await visit(root);
+  const archive = path.join(tmpDir(), "shared-project.zip");
+  await fsp.writeFile(archive, buildZip(files));
+  return archive;
 }
 
 const EXPECTED = [
@@ -228,6 +244,246 @@ test("dry_run previews the collection without authentication, network requests o
   assert.equal(network.mock.callCount(), 0);
   assert.deepEqual(await snapshot(root), before);
   assert.deepEqual(await fsp.readdir(store.dir), []);
+});
+
+test("a wrapped KiCad ZIP previews and uploads the same selected project without extraction", async (t) => {
+  const root = await makeProject();
+  await write(root, ".heypcbignore", "libs/my.pretty/C.kicad_mod\n");
+  const archive = await zipProject(root, "shared");
+  const archiveDirBefore = await snapshot(path.dirname(archive));
+  const config = configFor("http://127.0.0.1:9/mcp");
+  const store = new CredentialStore(path.join(tmpDir(), "credentials.json"));
+  const auth = new Auth(config, store);
+  const bearer = t.mock.method(auth, "bearer", async () => {
+    throw new Error("Preview must not authenticate");
+  });
+  const network = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Preview must not use the network");
+  });
+
+  const preview = await uploadProject({ config, auth }, { path: archive, dry_run: true });
+
+  assert.equal(preview.isError, undefined, JSON.stringify(preview.structuredContent));
+  const body = preview.structuredContent as {
+    format: string;
+    preview: {
+      root: string;
+      stem: string;
+      files: Array<{ path: string; bytes: number }>;
+      bytes: number;
+      archiveBytes: number;
+    };
+    skipped: Array<{ path: string; reason: string }>;
+    missing: Array<{ path: string; kind: string }>;
+    note: string;
+  };
+  assert.equal(body.format, "kicad");
+  assert.equal(body.preview.root, `${archive}!/shared`);
+  assert.equal(body.preview.stem, "board");
+  assert.equal(body.preview.archiveBytes, (await fsp.stat(archive)).size);
+  assert.deepEqual(
+    body.preview.files.map((file) => file.path),
+    EXPECTED.filter((file) => file !== "libs/my.pretty/C.kicad_mod")
+  );
+  assert.deepEqual(body.missing, [{ path: "missing.kicad_sch", kind: "schematic" }]);
+  assert.ok(body.skipped.some((entry) => entry.path === "libs/my.pretty/C.kicad_mod" && entry.reason === "heypcbignore"));
+  assert.ok(body.skipped.some((entry) => entry.path === "3d/part.step" && entry.reason === "3d_model"));
+  assert.match(body.note, /nothing was extracted or uploaded/);
+  assert.equal(bearer.mock.callCount(), 0);
+  assert.equal(network.mock.callCount(), 0);
+  assert.deepEqual(await snapshot(path.dirname(archive)), archiveDirBefore);
+
+  bearer.mock.restore();
+  network.mock.restore();
+  const fake = await startFakeHeypcb({ acceptTokens: new Set([TEST_KEY]) });
+  closers.push(fake.close);
+  const uploaded = await uploadProject(ctxFor(fake.mcpUrl), { path: archive });
+  assert.equal(uploaded.isError, undefined, JSON.stringify(uploaded.structuredContent));
+  const result = uploaded.structuredContent as {
+    format: string;
+    uploaded: { files: string[]; archiveBytes: number; zipBytes: number };
+  };
+  assert.equal(result.format, "kicad");
+  assert.deepEqual(result.uploaded.files, body.preview.files.map((file) => file.path));
+  const request = fake.requests.find((entry) => entry.path === "/v1/projects/import")!;
+  const form = await new Response(new Uint8Array(request.body), {
+    headers: { "content-type": String(request.headers["content-type"]) },
+  }).formData();
+  const sent = readZip(Buffer.from(await (form.get("file") as Blob).arrayBuffer()));
+  assert.deepEqual([...sent.keys()], [...result.uploaded.files].sort());
+  assert.ok(!sent.has("3d/part.step"));
+  assert.ok(!sent.has("board-backups/board-2026-10-11.zip"));
+  assert.ok(!sent.has(".heypcbignore"));
+});
+
+test("a KiCad ZIP saved by save_export uploads again without manual extraction", async () => {
+  const root = await makeProject();
+  const archive = await zipProject(root);
+  const exported = await fsp.readFile(archive);
+  const fake = await startFakeHeypcb({
+    acceptTokens: new Set([TEST_KEY]),
+    exportAnswer: {
+      status: 200,
+      headers: {
+        "content-type": "application/zip",
+        "content-disposition": 'attachment; filename="downloaded-project.zip"',
+      },
+      body: exported,
+    },
+  });
+  closers.push(fake.close);
+  const home = tmpDir();
+  const ctx = ctxFor(fake.mcpUrl, home);
+
+  const saved = await saveExport(ctx, {
+    project: "prj_source",
+    kind: "kicad",
+    dir: "~/downloads",
+  });
+  assert.equal(saved.isError, undefined, JSON.stringify(saved.structuredContent));
+  const savedPath = (saved.structuredContent as { path: string }).path;
+  const uploaded = await uploadProject(ctx, { path: savedPath });
+
+  assert.equal(uploaded.isError, undefined, JSON.stringify(uploaded.structuredContent));
+  const result = uploaded.structuredContent as {
+    project: { id: string };
+    format: string;
+    uploaded: { files: string[] };
+  };
+  assert.equal(result.project.id, "prj_123");
+  assert.equal(result.format, "kicad");
+  assert.deepEqual(result.uploaded.files, EXPECTED);
+  assert.equal(
+    fake.requests.filter((request) => request.path === "/v1/projects/prj_source/exports/kicad").length,
+    1
+  );
+  assert.equal(
+    fake.requests.filter((request) => request.path === "/v1/projects/import").length,
+    1
+  );
+});
+
+test("a ZIP containing only one KiCad board follows the existing board-only project behavior", async () => {
+  const archive = path.join(tmpDir(), "board-only.zip");
+  await fsp.writeFile(
+    archive,
+    buildZip([{ path: "standalone.kicad_pcb", data: Buffer.from("(kicad_pcb)\n") }])
+  );
+
+  const result = await uploadProject(ctxFor("http://127.0.0.1:9/mcp"), {
+    path: archive,
+    dry_run: true,
+  });
+
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  const body = result.structuredContent as {
+    preview: { stem: string; files: Array<{ path: string }> };
+  };
+  assert.equal(body.preview.stem, "standalone");
+  assert.deepEqual(body.preview.files.map((file) => file.path), ["standalone.kicad_pcb"]);
+});
+
+test("KiCad ZIP safety refusals happen before authentication or network access", async (t) => {
+  const valid = [
+    { path: "board.kicad_pro", data: Buffer.from("{}") },
+    { path: "board.kicad_pcb", data: Buffer.from("(kicad_pcb)") },
+  ];
+  const unsafe = [
+    {
+      name: "traversal",
+      zip: buildZip([...valid, { path: "../outside.txt", data: Buffer.from("secret") }]),
+      code: "unsafe_archive_path",
+    },
+    {
+      name: "absolute path",
+      zip: buildZip([...valid, { path: "/outside.txt", data: Buffer.from("secret") }]),
+      code: "unsafe_archive_path",
+    },
+    {
+      name: "duplicate entry",
+      zip: buildZip([...valid, valid[0]]),
+      code: "invalid_project_archive",
+    },
+    {
+      name: "several projects",
+      zip: buildZip([...valid, { path: "other.kicad_pro", data: Buffer.from("{}") }]),
+      code: "several_projects",
+    },
+  ];
+  const unsupported = buildZip(valid);
+  const local = unsupported.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  const central = unsupported.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  unsupported.writeUInt16LE(99, local + 8);
+  unsupported.writeUInt16LE(99, central + 10);
+  unsafe.push({ name: "unsupported compression", zip: unsupported, code: "invalid_project_archive" });
+  const encrypted = buildZip(valid);
+  const encryptedLocal = encrypted.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  const encryptedCentral = encrypted.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  encrypted.writeUInt16LE(encrypted.readUInt16LE(encryptedLocal + 6) | 1, encryptedLocal + 6);
+  encrypted.writeUInt16LE(encrypted.readUInt16LE(encryptedCentral + 8) | 1, encryptedCentral + 8);
+  unsafe.push({ name: "encrypted entry", zip: encrypted, code: "invalid_project_archive" });
+  unsafe.push({
+    name: "case collision",
+    zip: buildZip([
+      ...valid,
+      { path: "Notes.txt", data: Buffer.from("one") },
+      { path: "notes.txt", data: Buffer.from("two") },
+    ]),
+    code: "invalid_project_archive",
+  });
+  unsafe.push({
+    name: "oversized entry",
+    zip: buildZip([
+      ...valid,
+      { path: "huge.bin", data: Buffer.alloc(51 * 1024 * 1024) },
+    ]),
+    code: "invalid_project_archive",
+  });
+  unsafe.push({
+    name: "too many entries",
+    zip: buildZip([
+      ...valid,
+      ...Array.from({ length: 4095 }, (_, index) => ({
+        path: `notes/${index}.txt`,
+        data: Buffer.alloc(0),
+      })),
+    ]),
+    code: "invalid_project_archive",
+  });
+
+  const ctx = ctxFor("http://127.0.0.1:9/mcp");
+  const bearer = t.mock.method(ctx.auth, "bearer", async () => {
+    throw new Error("Unsafe previews must not authenticate");
+  });
+  const network = t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Unsafe previews must not use the network");
+  });
+  for (const scenario of unsafe) {
+    const archive = path.join(tmpDir(), `${scenario.name.replaceAll(" ", "-")}.zip`);
+    await fsp.writeFile(archive, scenario.zip);
+    const result = await uploadProject(ctx, { path: archive, dry_run: true });
+    assert.equal(result.isError, true, scenario.name);
+    assert.equal((result.structuredContent as { code: string }).code, scenario.code, scenario.name);
+  }
+  assert.equal(bearer.mock.callCount(), 0);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test("a ZIP with a symbolic-link entry is refused", async () => {
+  const zip = buildZip([
+    { path: "board.kicad_pro", data: Buffer.from("{}") },
+    { path: "board.kicad_pcb", data: Buffer.from("(kicad_pcb)") },
+  ]);
+  const central = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  zip.writeUInt32LE((0o120777 << 16) >>> 0, central + 38);
+  const archive = path.join(tmpDir(), "symlink.zip");
+  await fsp.writeFile(archive, zip);
+  const result = await uploadProject(ctxFor("http://127.0.0.1:9/mcp"), {
+    path: archive,
+    dry_run: true,
+  });
+  assert.equal(result.isError, true);
+  assert.equal((result.structuredContent as { code: string }).code, "invalid_project_archive");
 });
 
 test("invalid dry_run values are refused before authentication or upload", async (t) => {

@@ -24,6 +24,7 @@ import { projectUrl, type Config } from "./config.ts";
 import { anySignal, chunksOf, networkRefusal, neverSent, responseRefusal, sleep } from "./http.ts";
 import { runCheck, runExport, LOCAL_EXPORT_KINDS, type LocalExportKind } from "./kicad-cli.ts";
 import { collectBoard, locateUpload, type BoardFormat } from "./board-files.ts";
+import { collectKicadArchive } from "./kicad-archive.ts";
 import { collectProject, locateProject, MAX_PROJECT_BYTES, type Collection } from "./kicad-files.ts";
 import { okResult, refusal, RefusalError, refusalResult } from "./refusal.ts";
 import { freeName, resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
@@ -41,7 +42,7 @@ const UPLOAD_SCHEMA: Tool["inputSchema"] = {
   properties: {
     path: {
       type: "string",
-      description: "The project's folder, or one file of it: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb or .PcbDoc, an Eagle (or KiCad 3) .brd, or an EasyEDA .json / .epro. Absolute, or starting with ~/.",
+      description: "The project's folder, a KiCad project .zip, or one file of it: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb or .PcbDoc, an Eagle (or KiCad 3) .brd, or an EasyEDA .json / .epro. Absolute, or starting with ~/.",
     },
     name: { type: "string", description: "The project's name on HeyPCB. Default: the project's or board's file name." },
     dry_run: { type: "boolean", default: false, description: "Preview the upload locally without signing in, sending files or creating a project. Default false." },
@@ -82,7 +83,7 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     title: "Upload a board or project",
     description:
       "Upload a board or project from this computer to HeyPCB as a NEW, separate HeyPCB project (a copy: nothing syncs back). To work on a KiCad project in its folder, use open_kicad_project instead. " +
-      "`path` is the project's folder or one of its files; ~ is your home folder. " +
+      "`path` is the project's folder, a KiCad project ZIP, or one of its files; ~ is your home folder. A ZIP is validated in memory and repacked with only the selected project files; it is never extracted or sent unchanged. " +
       "A KiCad project goes up zipped: the board, the root schematic and every sub-sheet it names, the .kicad_pro, .kicad_dru, sym-lib-table / fp-lib-table and the project-local libraries they name — " +
       "never 3D models, backups, .kicad_prl or what .heypcbignore names. " +
       "A board from another tool goes up as it is and HeyPCB converts it into a KiCad project on import: an Altium .PcbDoc, an Eagle (or KiCad 3) .brd, an EasyEDA .json or .epro. " +
@@ -302,18 +303,58 @@ export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, 
     }
     if (args.dry_run === true) {
       const target = await locateUpload(String(args.path ?? ""), ctx.home);
-      const col = target.format === "kicad" ? await collectProject(target.root, target.stem) : await collectBoard(target);
+      const archive = target.format === "kicad_zip"
+        ? await collectKicadArchive(target.file, ctx.home)
+        : null;
+      const col = archive?.collection ?? (
+        target.format === "kicad" ? await collectProject(target.root, target.stem) : await collectBoard(target)
+      );
       return okResult({
         dry_run: true,
-        format: target.format,
-        preview: { root: col.root, files: col.files.map((f) => ({ path: f.path, bytes: f.bytes })), fileCount: col.files.length, bytes: col.totalBytes },
+        format: target.format === "kicad_zip" ? "kicad" : target.format,
+        preview: {
+          root: col.root,
+          stem: col.stem,
+          files: col.files.map((f) => ({ path: f.path, bytes: f.bytes })),
+          fileCount: col.files.length,
+          bytes: col.totalBytes,
+          ...(archive ? { archiveBytes: archive.archiveBytes } : {}),
+        },
         skipped: col.skipped,
         missing: col.missing,
-        note: "Preview only: nothing was uploaded and no project was created. A later upload collects the files again.",
+        note: archive
+          ? "Preview only: the archive was inspected in memory; nothing was extracted or uploaded and no project was created. A later upload reads and validates it again."
+          : "Preview only: nothing was uploaded and no project was created. A later upload collects the files again.",
       });
     }
     await ctx.auth.bearer(); // signed in? (before any work)
     const target = await locateUpload(String(args.path ?? ""), ctx.home);
+    if (target.format === "kicad_zip") {
+      const archive = await collectKicadArchive(target.file, ctx.home);
+      const col = archive.collection;
+      const zip = zipped(col);
+      const created = await postImport(
+        ctx,
+        { name: `${col.stem}.zip`, type: "application/zip", data: zip },
+        projectName(args.name, col.stem),
+        signal
+      );
+      return okResult({
+        project: created,
+        webUrl: projectUrl(ctx.config, created.id),
+        format: "kicad",
+        uploaded: {
+          root: col.root,
+          files: col.files.map((f) => f.path),
+          bytes: col.totalBytes,
+          archiveBytes: archive.archiveBytes,
+          zipBytes: zip.length,
+        },
+        skipped: col.skipped,
+        missing: col.missing,
+        note: "The supplied ZIP was validated and repacked; only the selected KiCad project files were uploaded.",
+      });
+    }
     if (target.format === "kicad") {
       const imp = await importProject(ctx, target.root, target.stem, args.name, signal);
       return okResult({
