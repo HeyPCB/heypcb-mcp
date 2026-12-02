@@ -15,7 +15,7 @@ import { CredentialStore } from "../src/credentials.ts";
 import { startServer } from "../src/server.ts";
 import { Auth } from "../src/auth.ts";
 import { RefusalError } from "../src/refusal.ts";
-import { FileApi, Workspace, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
+import { FileApi, Workspace, Workspaces, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
 import { startFakeHeypcb, type FakeOptions } from "./fake-heypcb.ts";
 import { configFor, copyFixture, TEST_KEY, tmpDir } from "./helpers.ts";
 
@@ -146,6 +146,124 @@ test("explicit rebinding still creates a new project when the old workspace cann
   assert.equal(fake.requests.filter((r) => r.path === "/v1/projects/import").length, 2);
   mocked.mock.restore();
   assert.equal(JSON.parse(await fsp.readFile(file, "utf8")).projectId, sc(result).project.id);
+});
+
+test("concurrent workspace registries preserve both bindings with a private atomic index", async () => {
+  const home = tmpDir();
+  const index = path.join(home, ".config", "heypcb", "workspaces.json");
+  const apiBase = "https://api.heypcb.ai";
+  const state = (projectId: string): ConstructorParameters<typeof Workspace>[1] => ({
+    version: 1,
+    projectId,
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+  const rootA = path.join(home, "a");
+  const rootB = path.join(home, "b");
+  await Promise.all([
+    new Workspaces(index, apiBase).adopt(new Workspace(rootA, state("prj_a"))),
+    new Workspaces(index, apiBase).adopt(new Workspace(rootB, state("prj_b"))),
+  ]);
+
+  assert.deepEqual(JSON.parse(await fsp.readFile(index, "utf8")), {
+    [`${apiBase} prj_a`]: rootA,
+    [`${apiBase} prj_b`]: rootB,
+  });
+  if (process.platform !== "win32") {
+    assert.equal((await fsp.stat(index)).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(
+    (await fsp.readdir(path.dirname(index))).filter(
+      (name) => name !== "workspaces.json"
+    ),
+    [],
+    "no lock or temporary file remains"
+  );
+});
+
+test("a stale workspace-index lock is recovered", async () => {
+  const home = tmpDir();
+  const index = path.join(home, "config", "workspaces.json");
+  const lock = index + ".lock";
+  await fsp.mkdir(path.dirname(index), { recursive: true });
+  await fsp.writeFile(lock, "ended process\n");
+  const old = new Date(Date.now() - 60_000);
+  await fsp.utimes(lock, old, old);
+  const apiBase = "https://api.heypcb.ai";
+  const ws = new Workspace(path.join(home, "board"), {
+    version: 1,
+    projectId: "prj_after_stale_lock",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+
+  await new Workspaces(index, apiBase).adopt(ws);
+
+  assert.equal(
+    JSON.parse(await fsp.readFile(index, "utf8"))[
+      `${apiBase} prj_after_stale_lock`
+    ],
+    ws.root
+  );
+  await assert.rejects(fsp.stat(lock), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+});
+
+test("a failed atomic workspace-index replacement keeps the previous index", async (t) => {
+  const home = tmpDir();
+  const index = path.join(home, "config", "workspaces.json");
+  const apiBase = "https://api.heypcb.ai";
+  const first = new Workspace(path.join(home, "first"), {
+    version: 1,
+    projectId: "prj_first",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+  const registry = new Workspaces(index, apiBase);
+  await registry.adopt(first);
+  const before = await fsp.readFile(index);
+  const rename = fsp.rename;
+  t.mock.method(fsp, "rename", async (...args: Parameters<typeof fsp.rename>) => {
+    const to = args[1];
+    if (to === index) {
+      throw Object.assign(new Error("simulated replacement failure"), {
+        code: "EIO",
+      });
+    }
+    return rename(...args);
+  });
+  const second = new Workspace(path.join(home, "second"), {
+    version: 1,
+    projectId: "prj_second",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+
+  await assert.rejects(registry.adopt(second), /simulated replacement failure/);
+
+  assert.deepEqual(await fsp.readFile(index), before);
+  assert.deepEqual(
+    (await fsp.readdir(path.dirname(index))).filter(
+      (name) => name !== "workspaces.json"
+    ),
+    [],
+    "the lock and failed temporary file are removed"
+  );
 });
 
 test("sync round trip: an edit here goes up before the call, HeyPCB's change comes back after it, with a backup", async () => {

@@ -9,6 +9,10 @@ agent will notice.
 
 ### This package
 
+- **Concurrent local MCP processes keep every workspace binding.** Updates to
+  `workspaces.json` are serialized across processes and replace the index
+  atomically, so one agent binding a folder cannot lose another agent's
+  simultaneous binding or leave a partial index behind.
 - **`upload_project` takes boards from Altium, Eagle and EasyEDA.** It was
   `upload_kicad_project`, which refused anything but KiCad (`not_kicad`).
   An Altium `.PcbDoc`, an Eagle or KiCad 3 `.brd`, an EasyEDA `.json` or an
