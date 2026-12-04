@@ -43,6 +43,8 @@ import { buildZip } from "./zip.ts";
 export const WORKSPACE_DIR = ".heypcb";
 export const WORKSPACE_FILE = "workspace.json";
 export const NEW_SUFFIX = ".heypcb-new";
+const INDEX_LOCK_STALE_MS = 30_000;
+const INDEX_LOCK_WAIT_MS = 35_000;
 
 export type FileRecord = { local: string; remote: string };
 
@@ -506,9 +508,135 @@ export class Workspaces {
     }
   }
 
+  /** Serialize one read-modify-write of the shared index across MCP processes. */
+  private async withIndexLock<T>(fn: () => Promise<T>): Promise<T> {
+    const dir = path.dirname(this.indexFile);
+    const lock = this.indexFile + ".lock";
+    const recoveryPrefix = path.basename(lock) + ".recover.";
+    const started = Date.now();
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    for (;;) {
+      try {
+        const fh = await fsp.open(lock, "wx", 0o600);
+        try {
+          await fh.writeFile(`${process.pid} ${new Date().toISOString()}\n`);
+          await fh.close();
+        } catch (err) {
+          await fh.close().catch(() => {});
+          await fsp.rm(lock, { force: true });
+          throw err;
+        }
+        const recoveryClaims = (await fsp.readdir(dir)).filter((name) =>
+          name.startsWith(recoveryPrefix)
+        );
+        let recoveryActive = false;
+        for (const name of recoveryClaims) {
+          const claim = path.join(dir, name);
+          try {
+            const st = await fsp.stat(claim);
+            if (Date.now() - st.mtimeMs > INDEX_LOCK_STALE_MS) {
+              await fsp.rm(claim, { force: true });
+            }
+            else recoveryActive = true;
+          } catch (claimErr) {
+            if ((claimErr as NodeJS.ErrnoException).code !== "ENOENT") throw claimErr;
+          }
+        }
+        if (recoveryActive) {
+          // A stale-lock recovery that started before this lock was created is
+          // still settling. Yield so it cannot mistake this lock for the old one.
+          await fsp.rm(lock, { force: true });
+          await new Promise((resolve) =>
+            setTimeout(resolve, 50 + Math.floor(Math.random() * 100))
+          );
+          continue;
+        }
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        const recovery = `${lock}.recover.${process.pid}.${randomUUID()}`;
+        try {
+          // A hard link is a stable snapshot of the lock inode. Recovery only
+          // removes the lock if it is still that same stale file. While this
+          // claim exists, a newly created lock yields before entering.
+          await fsp.link(lock, recovery);
+          const [claimed, current] = await Promise.all([
+            fsp.stat(recovery),
+            fsp.stat(lock),
+          ]);
+          if (
+            claimed.dev === current.dev &&
+            claimed.ino === current.ino &&
+            Date.now() - claimed.mtimeMs > INDEX_LOCK_STALE_MS
+          ) {
+            await fsp.rm(lock, { force: true });
+          }
+        } catch (staleErr) {
+          if ((staleErr as NodeJS.ErrnoException).code !== "ENOENT") throw staleErr;
+        } finally {
+          await fsp.rm(recovery, { force: true });
+        }
+        if (Date.now() - started > INDEX_LOCK_WAIT_MS) {
+          throw new RefusalError(
+            refusal(
+              "workspace_index_busy",
+              "Another HeyPCB process on this computer is updating the local workspace index.",
+              "Call the tool again in a few seconds.",
+              { retryable: true }
+            )
+          );
+        }
+        await new Promise((resolve) =>
+          setTimeout(resolve, 50 + Math.floor(Math.random() * 100))
+        );
+      }
+    }
+    const heartbeat = setInterval(() => {
+      const now = new Date();
+      void fsp.utimes(lock, now, now).catch(() => {});
+    }, Math.floor(INDEX_LOCK_STALE_MS / 3));
+    heartbeat.unref();
+    try {
+      return await fn();
+    } finally {
+      clearInterval(heartbeat);
+      await fsp.rm(lock, { force: true });
+    }
+  }
+
+  /** Replace the complete index atomically; a failed write keeps the old one. */
+  private async writeIndex(index: Record<string, string>): Promise<void> {
+    const dir = path.dirname(this.indexFile);
+    const tmp = path.join(
+      dir,
+      `.${path.basename(this.indexFile)}.${process.pid}.${randomUUID()}.tmp`
+    );
+    try {
+      const fh = await fsp.open(tmp, "wx", 0o600);
+      try {
+        await fh.writeFile(JSON.stringify(index, null, 2) + "\n", "utf8");
+        await fh.sync();
+      } finally {
+        await fh.close();
+      }
+      if (process.platform !== "win32") await fsp.chmod(tmp, 0o600);
+      await fsp.rename(tmp, this.indexFile);
+    } catch (err) {
+      await fsp.rm(tmp, { force: true });
+      throw err;
+    }
+  }
+
   async forProject(id: string): Promise<Workspace | null> {
     const known = this.open.get(id);
-    if (known) return known;
+    if (known) {
+      const current = await Workspace.load(known.root);
+      if (!current || current.state.projectId !== id || current.state.apiBase !== this.apiBase) {
+        this.open.delete(id);
+        return null;
+      }
+      return known;
+    }
     const root = (await this.index())[this.key(id)];
     if (typeof root !== "string") return null;
     const ws = await Workspace.load(root);
@@ -519,18 +647,34 @@ export class Workspaces {
 
   /** The same Workspace object for a folder this process already opened (so its lock is shared). */
   async adopt(ws: Workspace): Promise<Workspace> {
+    for (const [id, open] of this.open) {
+      if (open.root === ws.root && id !== ws.state.projectId) this.open.delete(id);
+    }
     const known = this.open.get(ws.state.projectId);
     if (known && known.root === ws.root) {
       known.state = ws.state;
-      return known;
+      ws = known;
+    } else {
+      this.open.set(ws.state.projectId, ws);
     }
-    this.open.set(ws.state.projectId, ws);
-    const idx = await this.index();
-    if (idx[this.key(ws.state.projectId)] !== ws.root) {
-      idx[this.key(ws.state.projectId)] = ws.root;
-      await fsp.mkdir(path.dirname(this.indexFile), { recursive: true, mode: 0o700 });
-      await fsp.writeFile(this.indexFile, JSON.stringify(idx, null, 2) + "\n", { mode: 0o600 });
-    }
+    await this.withIndexLock(async () => {
+      // Re-read only after taking the lock so an earlier process's update is
+      // part of the snapshot this process replaces.
+      const idx = await this.index();
+      const key = this.key(ws.state.projectId);
+      let changed = false;
+      for (const [indexed, root] of Object.entries(idx)) {
+        if (root === ws.root && indexed !== key) {
+          delete idx[indexed];
+          changed = true;
+        }
+      }
+      if (idx[key] !== ws.root) {
+        idx[key] = ws.root;
+        changed = true;
+      }
+      if (changed) await this.writeIndex(idx);
+    });
     return ws;
   }
 
