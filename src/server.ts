@@ -36,7 +36,7 @@ const LOCAL_NOTE =
   "This is HeyPCB's local MCP server (@heypcb/mcp). To work on a KiCad project on this computer, call open_kicad_project with its folder first and use the `project` id it returns: " +
   "every HeyPCB tool then keeps that folder in sync (your edits go up before a call, HeyPCB's come back after it, with backups). " +
   "It also adds upload_project (a one-off copy on HeyPCB of a KiCad project, or of an Altium, Eagle or EasyEDA board, which HeyPCB converts), save_export (HeyPCB's files to a folder here), " +
-  "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free) and restore_local. " +
+  "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free), restore_local and unbind_kicad_project (stop syncing a folder). " +
   "A tool that answers ok:false explains itself in `error` and says what to do in `fix`.";
 
 /** Tools whose result names the parts it put on the board, to install locally. */
@@ -202,16 +202,18 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
       const usageLog = path.join(ws.dir, "usage.log");
       const run = async (): Promise<CallToolResult> => {
         let pushed: PushResult;
-        const doPush = () => push(ws, api, { signal: extra.signal });
+        // ws.closed: unbound, or bound to another project, since this call found it. It runs on HeyPCB only.
+        const doPush = async (): Promise<PushResult> => (ws.closed ? { pushed: [], deleted: [] } : push(ws, api, { signal: extra.signal }));
         try {
           pushed = mutating ? await doPush() : await ws.lock.run(doPush);
         } catch (err) {
-          if (err instanceof RefusalError) return refusalResult(err.refusal);
-          throw err;
+          if (!(err instanceof RefusalError)) throw err;
+          if (err.refusal.code !== "workspace_unbound") return refusalResult(err.refusal);
+          pushed = { pushed: [], deleted: [] }; // unbound meanwhile: the call runs on HeyPCB only
         }
         const res = await forward();
-        await spend.record(res, name, meta, usageLog);
-        if (!mutating || res.isError) return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
+        await spend.record(res, name, meta, ws.closed ? undefined : usageLog);
+        if (!mutating || res.isError || ws.closed) return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
         let pulled: PullResult | null = null;
         const local = report(ws, pushed, null);
         try {

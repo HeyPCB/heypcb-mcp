@@ -213,6 +213,7 @@ logic of its own. It adds the tools that need your files:
 | Tool | What it does |
 |---|---|
 | `open_kicad_project` | Binds a KiCad project folder on this computer to one HeyPCB project, so every HeyPCB tool works on it and its edits land back in the folder ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
+| `unbind_kicad_project` | Stops syncing a folder `open_kicad_project` bound: removes `.heypcb/workspace.json` and nothing else. The KiCad files, backups and the HeyPCB project stay ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
 | `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
@@ -382,6 +383,16 @@ keeps the folder in sync:
 The project stays a normal KiCad project: open it in KiCad at any time.
 List files you never want uploaded in a `.heypcbignore` next to the
 `.kicad_pro` (one gitignore-style pattern a line).
+
+To stop syncing a folder, ask your agent to unbind it
+(`unbind_kicad_project` with the folder and its project id). Only
+`.heypcb/workspace.json` is removed: your KiCad files, `.heypcb/backup/`, any
+`.heypcb-new` copies and the project on HeyPCB stay, and calls with that
+project id keep working on HeyPCB without touching the folder. Opening the
+folder again binds it to a new HeyPCB project. Unbinding is not
+`rebind: true`, which uploads the folder as a new project and keeps syncing
+it to that one, and not `restore_local`, which puts files back from a backup
+and keeps the binding. It never deletes the project on HeyPCB.
 
 ### Uploading a board from Altium, Eagle or EasyEDA
 

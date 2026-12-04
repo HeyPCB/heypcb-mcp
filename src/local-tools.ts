@@ -26,9 +26,9 @@ import { runCheck, runExport, LOCAL_EXPORT_KINDS, type LocalExportKind } from ".
 import { collectBoard, locateUpload, type BoardFormat } from "./board-files.ts";
 import { collectKicadArchive } from "./kicad-archive.ts";
 import { collectProject, locateProject, MAX_PROJECT_BYTES, type Collection } from "./kicad-files.ts";
-import { okResult, refusal, RefusalError, refusalResult } from "./refusal.ts";
+import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { freeName, resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
-import { FileApi, ignoreInGit, keepLocal, listBackups, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
+import { FileApi, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
 import { buildZip } from "./zip.ts";
 
 export const EXPORT_KINDS = ["gerbers", "kicad", "bom", "cpl", "step"] as const;
@@ -77,6 +77,25 @@ const ALL_LOCAL_TOOLS: Tool[] = [
       additionalProperties: false,
     },
     annotations: { title: "Open a KiCad project", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  {
+    name: "unbind_kicad_project",
+    title: "Stop syncing a KiCad folder",
+    description:
+      "Stop syncing a folder that open_kicad_project bound to a HeyPCB project. `project` must be the id the folder is bound to, as a check that the right binding goes. " +
+      "It removes .heypcb/workspace.json and nothing else: the KiCad files, .heypcb/backup/, usage.log, any .heypcb-new copies and the project on HeyPCB all stay. " +
+      "Later calls with that project id run on HeyPCB without touching this folder. Calling open_kicad_project on the folder again binds it to a NEW HeyPCB project. " +
+      "Free, local, no sign-in.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: PATH_PROP,
+        project: { type: "string", description: "The id of the HeyPCB project the folder is bound to, as open_kicad_project returned it." },
+      },
+      required: ["path", "project"],
+      additionalProperties: false,
+    },
+    annotations: { title: "Stop syncing a KiCad folder", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: "upload_project",
@@ -428,7 +447,7 @@ export function openKicadProject(ctx: LocalContext, args: Record<string, unknown
         if (r) files[f.path] = { local: f.sha256, remote: r };
       }
       ws = new Workspace(root, { version: 1, projectId: imp.id, apiBase: ctx.config.apiBase, stem, revision: listing.revision, files, conflicts: [], boundAt: new Date().toISOString() });
-      await ws.save();
+      await ws.save({ create: true });
       const gitignored = await ignoreInGit(root);
       ws = await registry(ctx).adopt(ws);
       const bound = ws;
@@ -615,6 +634,55 @@ export function restoreLocal(ctx: LocalContext, args: Record<string, unknown>): 
   });
 }
 
+export function unbindKicadProject(ctx: LocalContext, args: Record<string, unknown>): Promise<CallToolResult> {
+  return guarded(async () => {
+    const id = projectId(args.project);
+    if (!id) return refusalResult(refusal("bad_project", "`project` must be the id of the HeyPCB project the folder is bound to.", "Pass the `project` id open_kicad_project returned for this folder."));
+    const { root } = await locateProject(String(args.path ?? ""), ctx.home);
+    const notBound = () => okResult({ root, project: id, unbound: false, note: "This folder is not bound to a HeyPCB project, so nothing changed." });
+    const otherBinding = (ws: Workspace): Refusal | null => {
+      if (ws.state.apiBase !== ctx.config.apiBase) {
+        return refusal("bound_elsewhere", `This folder is bound to a project on ${ws.state.apiBase}, not ${ctx.config.apiBase}.`, "Nothing was changed. Unbind it with HeyPCB set to that server.", { root });
+      }
+      if (ws.state.projectId !== id) {
+        return refusal("project_mismatch", `This folder is bound to the HeyPCB project ${ws.state.projectId}, not ${id}.`, `Nothing was changed. If the user wants this folder to stop syncing, pass project ${ws.state.projectId}.`, { root, bound: ws.state.projectId });
+      }
+      return null;
+    };
+    const found = await Workspace.load(root);
+    if (!found) return notBound();
+    const refused = otherBinding(found);
+    if (refused) return refusalResult(refused);
+    const workspaces = registry(ctx);
+    // Under the lock calls on this folder hold, so none of them is halfway
+    // through a sync. If a call opens the folder while this one waits, wait
+    // on that call's lock instead.
+    for (;;) {
+      const held = await workspaces.held(found);
+      const result = await held.lock.run(async (): Promise<CallToolResult | null> => {
+        if ((await workspaces.held(found)) !== held) return null;
+        const current = await Workspace.load(root);
+        if (!current) return notBound();
+        const changed = otherBinding(current);
+        if (changed) return refusalResult(changed);
+        await workspaces.unbind(held);
+        const conflicts = current.state.conflicts.map((rel) => ({ path: rel, heypcb_copy: rel + NEW_SUFFIX }));
+        return okResult({
+          root,
+          project: id,
+          unbound: true,
+          ...(conflicts.length ? { conflicts } : {}),
+          note:
+            `Calls with ${id} now run on HeyPCB without syncing this folder; the HeyPCB project is unchanged. ` +
+            (conflicts.length ? `Both copies of ${conflicts.map((c) => c.path).join(", ")} stay: the file here and HeyPCB's version beside it as ${NEW_SUFFIX}. ` : "") +
+            "Calling open_kicad_project on this folder again binds it to a new HeyPCB project.",
+        });
+      });
+      if (result) return result;
+    }
+  });
+}
+
 export async function callLocalTool(ctx: LocalContext, name: string, args: Record<string, unknown> | undefined, signal?: AbortSignal): Promise<CallToolResult> {
   const a = args ?? {};
   switch (name) {
@@ -633,6 +701,8 @@ export async function callLocalTool(ctx: LocalContext, name: string, args: Recor
       return exportLocal(ctx, a, signal);
     case "restore_local":
       return restoreLocal(ctx, a);
+    case "unbind_kicad_project":
+      return unbindKicadProject(ctx, a);
   }
   throw new Error(`not a local tool: ${name}`);
 }
