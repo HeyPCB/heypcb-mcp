@@ -192,22 +192,17 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
       throw err;
     }
     let result: CallToolResult;
-    const remoteOnly = async (): Promise<CallToolResult> => {
-      const res = await forward();
-      await spend.record(res, name, meta);
-      return res;
-    };
     if (!ws) {
-      result = await remoteOnly();
+      result = await forward();
+      await spend.record(result, name, meta);
     } else {
       // The server's own word on whether this tool changes the design; unknown (offline catalog) counts as changing.
       const tool = remote.tools?.find((t) => t.name === name);
       const mutating = tool?.annotations?.readOnlyHint !== true;
       const usageLog = path.join(ws.dir, "usage.log");
       const run = async (): Promise<CallToolResult> => {
-        // Unbound, or bound to another project, while this call waited: HeyPCB only.
-        if (ws.closed) return remoteOnly();
         let pushed: PushResult;
+        // ws.closed: unbound, or bound to another project, since this call found it. It runs on HeyPCB only.
         const doPush = async (): Promise<PushResult> => (ws.closed ? { pushed: [], deleted: [] } : push(ws, api, { signal: extra.signal }));
         try {
           pushed = mutating ? await doPush() : await ws.lock.run(doPush);

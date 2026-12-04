@@ -13,8 +13,12 @@ agent will notice.
   `.heypcb/workspace.json` and its entry in `workspaces.json`, and nothing
   else: the KiCad files, backups, `.heypcb-new` copies and the HeyPCB project
   stay. Calls with that project id keep running on HeyPCB without touching
-  the folder. A call that was already waiting on a folder when it was unbound
-  or rebound now skips the sync as well.
+  the folder. A copy of the folder bound to the same project keeps syncing.
+- **A sync stops when its folder is unbound or rebound under it.** A call
+  that was syncing a folder when `unbind_kicad_project` or `rebind: true`
+  changed its binding writes nothing more into the folder, and never writes
+  the old binding back. The call still runs on HeyPCB; the result names the
+  stop as `workspace_unbound`.
 - **Rebinding a local KiCad folder no longer leaves its old project able to
   sync it.** After `open_kicad_project` uses `rebind: true`, calls with the
   old project id still run on HeyPCB but no longer upload, download or

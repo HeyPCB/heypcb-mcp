@@ -447,7 +447,7 @@ export function openKicadProject(ctx: LocalContext, args: Record<string, unknown
         if (r) files[f.path] = { local: f.sha256, remote: r };
       }
       ws = new Workspace(root, { version: 1, projectId: imp.id, apiBase: ctx.config.apiBase, stem, revision: listing.revision, files, conflicts: [], boundAt: new Date().toISOString() });
-      await ws.save();
+      await ws.save({ create: true });
       const gitignored = await ignoreInGit(root);
       ws = await registry(ctx).adopt(ws);
       const bound = ws;
@@ -654,26 +654,32 @@ export function unbindKicadProject(ctx: LocalContext, args: Record<string, unkno
     const refused = otherBinding(found);
     if (refused) return refusalResult(refused);
     const workspaces = registry(ctx);
-    const bound = await workspaces.adopt(found);
-    // Under the folder's lock, so no sync of this process is halfway through it.
-    return bound.lock.run(async () => {
-      const current = await Workspace.load(root);
-      if (!current) return notBound();
-      const changed = otherBinding(current);
-      if (changed) return refusalResult(changed);
-      await workspaces.unbind(bound);
-      const conflicts = current.state.conflicts.map((rel) => ({ path: rel, heypcb_copy: rel + NEW_SUFFIX }));
-      return okResult({
-        root,
-        project: id,
-        unbound: true,
-        ...(conflicts.length ? { conflicts } : {}),
-        note:
-          `Calls with ${id} now run on HeyPCB without syncing this folder; the HeyPCB project is unchanged. ` +
-          (conflicts.length ? `Both copies of ${conflicts.map((c) => c.path).join(", ")} stay: the file here and HeyPCB's version beside it as ${NEW_SUFFIX}. ` : "") +
-          "Calling open_kicad_project on this folder again binds it to a new HeyPCB project.",
+    // Under the lock calls on this folder hold, so none of them is halfway
+    // through a sync. If a call opens the folder while this one waits, wait
+    // on that call's lock instead.
+    for (;;) {
+      const held = await workspaces.held(found);
+      const result = await held.lock.run(async (): Promise<CallToolResult | null> => {
+        if ((await workspaces.held(found)) !== held) return null;
+        const current = await Workspace.load(root);
+        if (!current) return notBound();
+        const changed = otherBinding(current);
+        if (changed) return refusalResult(changed);
+        await workspaces.unbind(held);
+        const conflicts = current.state.conflicts.map((rel) => ({ path: rel, heypcb_copy: rel + NEW_SUFFIX }));
+        return okResult({
+          root,
+          project: id,
+          unbound: true,
+          ...(conflicts.length ? { conflicts } : {}),
+          note:
+            `Calls with ${id} now run on HeyPCB without syncing this folder; the HeyPCB project is unchanged. ` +
+            (conflicts.length ? `Both copies of ${conflicts.map((c) => c.path).join(", ")} stay: the file here and HeyPCB's version beside it as ${NEW_SUFFIX}. ` : "") +
+            "Calling open_kicad_project on this folder again binds it to a new HeyPCB project.",
+        });
       });
-    });
+      if (result) return result;
+    }
   });
 }
 

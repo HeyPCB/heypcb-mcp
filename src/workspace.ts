@@ -133,13 +133,36 @@ export class Workspace {
     return new Workspace(root, s);
   }
 
-  async save(): Promise<void> {
+  /** Refuses once the folder was unbound, or bound to another project, while a call held this Workspace: that call stops syncing it. */
+  async assertBound(): Promise<void> {
+    const now = this.closed ? null : await Workspace.load(this.root);
+    if (now && now.state.projectId === this.state.projectId && now.state.apiBase === this.state.apiBase) return;
+    this.closed = true;
+    throw new RefusalError(
+      refusal("workspace_unbound", `${this.root} was unbound, or bound to another project, while this call ran, so the call stopped syncing it.`, "Call the tool again: it runs on HeyPCB without syncing this folder.", { retryable: true })
+    );
+  }
+
+  /** Write the binding. Only open_kicad_project makes a new one (`create`): a sync never brings back one that was removed or replaced while it ran. */
+  async save(opts: { create?: boolean } = {}): Promise<void> {
+    if (!opts.create) await this.assertBound();
     await writeInside(this.root, `${WORKSPACE_DIR}/${WORKSPACE_FILE}`, Buffer.from(JSON.stringify(this.state, null, 2) + "\n"));
   }
 
   abs(rel: string): string {
     if (!safeRel(rel)) throw new RefusalError(refusal("unsafe_path", "A tracked workspace path is not project-relative.", "Nothing was changed; reopen a valid KiCad project."));
     return path.join(this.root, ...rel.split("/"));
+  }
+}
+
+/** Whether two paths are one folder, however each is spelled (a link, /var and /private/var, another case). */
+async function sameFolder(a: string, b: string): Promise<boolean> {
+  if (a === b) return true;
+  try {
+    const [x, y] = await Promise.all([fsp.stat(a, { bigint: true }), fsp.stat(b, { bigint: true })]);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -376,6 +399,7 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     if (sha256(data) !== f.sha256) {
       throw new RefusalError(refusal("download_corrupt", `${f.path} arrived from HeyPCB with different bytes than HeyPCB listed.`, "Call the tool again; nothing here was overwritten.", { retryable: true }));
     }
+    await ws.assertBound(); // the download took time: is the folder still this project's?
     // Changed here since the last sync (a save in KiCad while the call ran, or before it): never overwrite.
     const current = await readIfFile(await pathInside(ws.root, f.path));
     const currentSha = current ? sha256(current) : null;
@@ -402,6 +426,7 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     out.changed.push(f.path);
   }
 
+  await ws.assertBound();
   for (const rel of Object.keys(ws.state.files)) {
     if (onServer.has(rel)) continue;
     const rec = ws.state.files[rel];
@@ -686,11 +711,18 @@ export class Workspaces {
     this.open.delete(id);
   }
 
+  /** The Workspace this process syncs `ws`'s folder through (its lock is the one running calls hold), or `ws` when none is open. */
+  async held(ws: Workspace): Promise<Workspace> {
+    const open = this.open.get(ws.state.projectId);
+    return open && (await sameFolder(open.root, ws.root)) ? open : ws;
+  }
+
   /**
    * Stop syncing `ws`'s folder: its workspace.json and every index entry for
    * the folder go, and an open Workspace for it is closed. The design files,
-   * .heypcb/backup/, usage.log and any .heypcb-new copies stay. Call it
-   * holding `ws.lock`.
+   * .heypcb/backup/, usage.log and any .heypcb-new copies stay, and so does
+   * a copy of the folder bound to the same project. Call it holding the lock
+   * of `held(ws)`.
    */
   async unbind(ws: Workspace): Promise<void> {
     try {
@@ -699,14 +731,15 @@ export class Workspaces {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     ws.closed = true;
-    if (this.open.get(ws.state.projectId)?.root === ws.root) this.forget(ws.state.projectId);
+    const open = this.open.get(ws.state.projectId);
+    if (open && (await sameFolder(open.root, ws.root))) this.forget(ws.state.projectId);
     // A failure past this point leaves only an index entry, which forProject
     // already ignores once the folder's workspace.json is gone.
     await this.withIndexLock(async () => {
       const idx = await this.index();
       let changed = false;
       for (const [key, root] of Object.entries(idx)) {
-        if (root === ws.root) {
+        if (await sameFolder(root, ws.root)) {
           delete idx[key];
           changed = true;
         }
