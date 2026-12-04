@@ -207,8 +207,9 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
         try {
           pushed = mutating ? await doPush() : await ws.lock.run(doPush);
         } catch (err) {
-          if (err instanceof RefusalError) return refusalResult(err.refusal);
-          throw err;
+          if (!(err instanceof RefusalError)) throw err;
+          if (err.refusal.code !== "workspace_unbound") return refusalResult(err.refusal);
+          pushed = { pushed: [], deleted: [] }; // unbound meanwhile: the call runs on HeyPCB only
         }
         const res = await forward();
         await spend.record(res, name, meta, ws.closed ? undefined : usageLog);

@@ -139,7 +139,11 @@ export class Workspace {
     if (now && now.state.projectId === this.state.projectId && now.state.apiBase === this.state.apiBase) return;
     this.closed = true;
     throw new RefusalError(
-      refusal("workspace_unbound", `${this.root} was unbound, or bound to another project, while this call ran, so the call stopped syncing it.`, "Call the tool again: it runs on HeyPCB without syncing this folder.", { retryable: true })
+      refusal(
+        "workspace_unbound",
+        `${this.root} was unbound, or bound to another project, while this call was syncing it, so nothing more was synced there.`,
+        "Nothing on HeyPCB was undone. Later calls with this project run on HeyPCB without syncing this folder; open_kicad_project binds it again."
+      )
     );
   }
 
@@ -654,8 +658,16 @@ export class Workspaces {
     }
   }
 
+  /** The open Workspace for `id`, unless a sync found its folder unbound since (then it is dropped). */
+  private live(id: string): Workspace | undefined {
+    const ws = this.open.get(id);
+    if (!ws?.closed) return ws;
+    this.open.delete(id);
+    return undefined;
+  }
+
   async forProject(id: string): Promise<Workspace | null> {
-    const known = this.open.get(id);
+    const known = this.live(id);
     if (known) {
       const current = await Workspace.load(known.root);
       if (!current || current.state.projectId !== id || current.state.apiBase !== this.apiBase) {
@@ -677,7 +689,7 @@ export class Workspaces {
     for (const [id, open] of this.open) {
       if (open.root === ws.root && id !== ws.state.projectId) this.forget(id);
     }
-    const known = this.open.get(ws.state.projectId);
+    const known = this.live(ws.state.projectId);
     if (known && known.root === ws.root) {
       known.state = ws.state;
       ws = known;
@@ -713,7 +725,7 @@ export class Workspaces {
 
   /** The Workspace this process syncs `ws`'s folder through (its lock is the one running calls hold), or `ws` when none is open. */
   async held(ws: Workspace): Promise<Workspace> {
-    const open = this.open.get(ws.state.projectId);
+    const open = this.live(ws.state.projectId);
     return open && (await sameFolder(open.root, ws.root)) ? open : ws;
   }
 
@@ -731,7 +743,7 @@ export class Workspaces {
       if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
     }
     ws.closed = true;
-    const open = this.open.get(ws.state.projectId);
+    const open = this.live(ws.state.projectId);
     if (open && (await sameFolder(open.root, ws.root))) this.forget(ws.state.projectId);
     // A failure past this point leaves only an index entry, which forProject
     // already ignores once the folder's workspace.json is gone.

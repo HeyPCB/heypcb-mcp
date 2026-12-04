@@ -598,19 +598,26 @@ test("a rebind while a call pulls into the folder stops that pull before it writ
   const res = await call("edit_board", { project: id, text: "(server edit)" });
 
   assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
-  assert.equal((res._meta as any).heypcb.local.sync_error.code, "workspace_unbound");
+  const syncError = (res._meta as any).heypcb.local.sync_error;
+  assert.equal(syncError.code, "workspace_unbound");
+  assert.equal(syncError.retryable, false, "the edit ran and was billed: never ask for it again");
+  assert.doesNotMatch(syncError.fix, /again:/);
   assert.equal(await read(root, "blinky.kicad_pcb"), before, "nothing of the old project came into the folder");
   assert.equal(JSON.parse(await read(root, `${WORKSPACE_DIR}/workspace.json`)).projectId, newId);
 });
 
-test("a binding removed by hand while a call runs is not written back", async () => {
+test("a binding removed by hand while a call runs is not written back, and syncs again once it is put back", async () => {
   let root = "";
-  const { id, call, ...s } = await bound({
+  let removed = false;
+  const { fake, id, call, ...s } = await bound({
     duringCall: async () => {
+      if (removed) return;
+      removed = true;
       await fsp.rm(Workspace.file(root));
     },
   });
   root = s.root;
+  const binding = await fsp.readFile(Workspace.file(root), "utf8");
   const before = await read(root, "blinky.kicad_pcb");
 
   const res = await call("edit_board", { project: id, text: "(server edit)" });
@@ -618,6 +625,39 @@ test("a binding removed by hand while a call runs is not written back", async ()
   assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
   assert.equal((res._meta as any).heypcb.local.sync_error.code, "workspace_unbound");
   assert.equal(await read(root, "blinky.kicad_pcb"), before);
+  await assert.rejects(fsp.stat(Workspace.file(root)), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+
+  // Put back (an undo in Finder): the next call finds it and syncs, bringing HeyPCB's edit down.
+  await fsp.writeFile(Workspace.file(root), binding);
+  const next = await call("edit_board", { project: id, text: "(second edit)" });
+  assert.equal(next.isError, undefined, JSON.stringify(next.structuredContent));
+  assert.match(await read(root, "blinky.kicad_pcb"), /\(second edit\)/);
+  assert.equal(fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString(), await read(root, "blinky.kicad_pcb"));
+});
+
+test("a binding removed just before a call uploads: the call runs on HeyPCB only", async (t) => {
+  const { fake, root, id, call } = await bound();
+  const board = path.join(root, "blinky.kicad_pcb");
+  await fsp.writeFile(board, "(kicad_pcb (version 20240108) (edited here))\n");
+  const readFile = fsp.readFile;
+  let armed = true;
+  t.mock.method(fsp, "readFile", async (...args: Parameters<typeof fsp.readFile>) => {
+    // While the upload collects the board, the binding goes.
+    if (armed && args[0] === board) {
+      armed = false;
+      await fsp.rm(Workspace.file(root));
+    }
+    return readFile(...args);
+  });
+  const putsBefore = puts(fake).length;
+
+  const res = await call("edit_board", { project: id, text: "(server edit)" });
+
+  assert.equal(armed, false, "the upload read the board");
+  assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
+  assert.equal(puts(fake).length, putsBefore, "nothing was uploaded");
+  assert.match(fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString(), /\(server edit\)/, "the call ran on HeyPCB");
+  assert.equal(await readFile(board, "utf8"), "(kicad_pcb (version 20240108) (edited here))\n", "and nothing came back");
   await assert.rejects(fsp.stat(Workspace.file(root)), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
 });
 
