@@ -486,6 +486,43 @@ test("a ZIP with a symbolic-link entry is refused", async () => {
   assert.equal((result.structuredContent as { code: string }).code, "invalid_project_archive");
 });
 
+test("ZIPs made by macOS Finder or the zip command are read: metadata entries, empty files, UTF-8 names without bit 11", async () => {
+  const zip = buildZip([
+    { path: "плата.kicad_pro", data: Buffer.from("{}") },
+    { path: "плата.kicad_pcb", data: Buffer.from("(kicad_pcb)") },
+    { path: "__MACOSX/._плата.kicad_pro", data: Buffer.from("AppleDouble") },
+    { path: "._плата.kicad_pcb", data: Buffer.from("AppleDouble") },
+    { path: ".gitkeep", data: Buffer.alloc(0) },
+  ]);
+  // Info-ZIP's zip writes UTF-8 names without setting bit 11.
+  let at = 0;
+  while (zip.readUInt32LE(at) === 0x04034b50) {
+    zip.writeUInt16LE(zip.readUInt16LE(at + 6) & ~0x0800, at + 6);
+    at += 30 + zip.readUInt16LE(at + 26) + zip.readUInt32LE(at + 18);
+  }
+  while (zip.readUInt32LE(at) === 0x02014b50) {
+    zip.writeUInt16LE(zip.readUInt16LE(at + 8) & ~0x0800, at + 8);
+    at += 46 + zip.readUInt16LE(at + 28) + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32);
+  }
+  const archive = path.join(tmpDir(), "finder.zip");
+  await fsp.writeFile(archive, zip);
+
+  const result = await uploadProject(ctxFor("http://127.0.0.1:9/mcp"), { path: archive, dry_run: true });
+
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  const body = result.structuredContent as {
+    preview: { stem: string; files: Array<{ path: string }> };
+    skipped: Array<{ path: string; reason: string }>;
+  };
+  assert.equal(body.preview.stem, "плата");
+  assert.deepEqual(body.preview.files.map((file) => file.path), ["плата.kicad_pcb", "плата.kicad_pro"]);
+  assert.deepEqual(body.skipped, [
+    { path: "._плата.kicad_pcb", reason: "macos_metadata" },
+    { path: ".gitkeep", reason: "not_project_file" },
+    { path: "__MACOSX/._плата.kicad_pro", reason: "macos_metadata" },
+  ]);
+});
+
 test("invalid dry_run values are refused before authentication or upload", async (t) => {
   const ctx = ctxFor("http://127.0.0.1:9/mcp");
   const bearer = t.mock.method(ctx.auth, "bearer", async () => { throw new Error("Invalid preview arguments must not authenticate"); });
