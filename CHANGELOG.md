@@ -5,7 +5,7 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
-## Unreleased
+## 0.1.9
 
 ### This package
 
@@ -32,6 +32,7 @@ agent will notice.
   files, so unsafe paths, links, ambiguous projects, unsupported compression
   and archive bombs are refused without extraction. Root-level projects and
   one wrapper folder are supported, including local-only `dry_run` previews.
+  ZIPs made by macOS Finder or the `zip` command work as they are.
 - **`upload_project` takes boards from Altium, Eagle and EasyEDA.** It was
   `upload_kicad_project`, which refused anything but KiCad (`not_kicad`).
   An Altium `.PcbDoc`, an Eagle or KiCad 3 `.brd`, an EasyEDA `.json` or an
@@ -51,6 +52,21 @@ agent will notice.
 - **`dry_run` previews an upload** without signing in or sending files.
   Pass `dry_run: true` to `upload_project` (or the old name). It works
   for KiCad projects and for Altium, Eagle and EasyEDA boards.
+- **Long export file names are cut safely.** `save_export` cut a long name
+  by characters, so a name in a multi-byte script could still be too long
+  for the disk, or end in half a character. It now cuts the name to 200
+  bytes on a whole character and keeps the extension.
+- **An unreadable workspace file no longer uploads the folder again.** When
+  `.heypcb/workspace.json` could not be read (permissions, a disk error),
+  the folder looked unbound and `open_kicad_project` uploaded it as a new
+  project. It now refuses with `workspace_unreadable` and names the error.
+- **A project link with a broken `%` escape no longer throws.** It reads as
+  no project id, where it used to fail the call with an exception.
+- **Refusals shorten only paths inside your home folder.** A path that only
+  began with the home folder's name, such as `/Users/ann2/board` for the
+  user `ann`, was shown as `~2/board`. It is now shown in full.
+- **A timed-out request no longer leaves a listener behind** on the abort
+  signal it was given, so timeouts under one signal no longer pile them up.
 
 ## 0.1.8
 
