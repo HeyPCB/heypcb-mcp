@@ -148,6 +148,56 @@ test("explicit rebinding still creates a new project when the old workspace cann
   assert.equal(JSON.parse(await fsp.readFile(file, "utf8")).projectId, sc(result).project.id);
 });
 
+test("rebinding evicts the old project mapping before it can sync the folder again", async () => {
+  const { fake, home, root, id: oldId, call } = await bound();
+  const rebound = await call("open_kicad_project", { path: root, rebind: true });
+  assert.equal(rebound.isError, undefined, JSON.stringify(rebound.structuredContent));
+  const newId = sc(rebound).project.id as string;
+  assert.notEqual(newId, oldId);
+  assert.equal(JSON.parse(await read(root, `${WORKSPACE_DIR}/workspace.json`)).projectId, newId);
+
+  const index = JSON.parse(await fsp.readFile(path.join(home, ".config", "heypcb", "workspaces.json"), "utf8")) as Record<string, string>;
+  const entriesForRoot = Object.entries(index).filter(([, indexedRoot]) => indexedRoot === root);
+  assert.equal(entriesForRoot.length, 1);
+  assert.ok(entriesForRoot[0][0].endsWith(` ${newId}`));
+
+  const localEdit = "(kicad_pcb (version 20240108) (after rebind local edit))\n";
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb"), localEdit);
+  const putsBefore = puts(fake).length;
+  const callsBefore = fake.rpc.filter((r) => r.method === "tools/call").length;
+
+  const oldCall = await call("read_board", { project: oldId });
+  assert.equal(oldCall.isError, undefined, JSON.stringify(oldCall.structuredContent));
+  assert.equal(fake.rpc.filter((r) => r.method === "tools/call").length, callsBefore + 1, "the old project call still reaches HeyPCB");
+  assert.equal(puts(fake).length, putsBefore, "the old project no longer syncs this folder");
+  assert.notEqual(fake.projects.get(oldId)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+  assert.equal(JSON.parse(await read(root, `${WORKSPACE_DIR}/workspace.json`)).projectId, newId, "the old call cannot restore its stale binding");
+
+  const newCall = await call("read_board", { project: newId });
+  assert.equal(newCall.isError, undefined, JSON.stringify(newCall.structuredContent));
+  assert.equal(puts(fake).length, putsBefore + 1, "the new project still syncs this folder");
+  assert.equal(fake.projects.get(newId)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+});
+
+test("a cached project mapping is ignored when the folder's binding changed elsewhere", async () => {
+  const { fake, root, id, call } = await bound();
+  const file = Workspace.file(root);
+  const state = JSON.parse(await fsp.readFile(file, "utf8"));
+  state.projectId = "prj_rebound_elsewhere";
+  await fsp.writeFile(file, JSON.stringify(state, null, 2) + "\n");
+  const localEdit = "(kicad_pcb (version 20240108) (changed after external rebind))\n";
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb"), localEdit);
+  const putsBefore = puts(fake).length;
+  const callsBefore = fake.rpc.filter((r) => r.method === "tools/call").length;
+
+  const result = await call("read_board", { project: id });
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.equal(fake.rpc.filter((r) => r.method === "tools/call").length, callsBefore + 1, "the remote call still runs");
+  assert.equal(puts(fake).length, putsBefore, "the stale cached mapping does not sync");
+  assert.notEqual(fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+  assert.equal(JSON.parse(await fsp.readFile(file, "utf8")).projectId, "prj_rebound_elsewhere");
+});
+
 test("sync round trip: an edit here goes up before the call, HeyPCB's change comes back after it, with a backup", async () => {
   const { fake, root, id, call } = await bound();
   const before = await read(root, "blinky.kicad_pcb");
