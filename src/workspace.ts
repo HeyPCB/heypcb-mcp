@@ -83,6 +83,8 @@ export class Workspace {
   readonly root: string;
   state: WorkspaceState;
   readonly lock = new Lock();
+  /** Set once the folder is unbound or bound to another project: a call still holding this object must not sync it. */
+  closed = false;
 
   constructor(root: string, state: WorkspaceState) {
     this.root = root;
@@ -632,7 +634,7 @@ export class Workspaces {
     if (known) {
       const current = await Workspace.load(known.root);
       if (!current || current.state.projectId !== id || current.state.apiBase !== this.apiBase) {
-        this.open.delete(id);
+        this.forget(id);
         return null;
       }
       return known;
@@ -648,7 +650,7 @@ export class Workspaces {
   /** The same Workspace object for a folder this process already opened (so its lock is shared). */
   async adopt(ws: Workspace): Promise<Workspace> {
     for (const [id, open] of this.open) {
-      if (open.root === ws.root && id !== ws.state.projectId) this.open.delete(id);
+      if (open.root === ws.root && id !== ws.state.projectId) this.forget(id);
     }
     const known = this.open.get(ws.state.projectId);
     if (known && known.root === ws.root) {
@@ -679,6 +681,37 @@ export class Workspaces {
   }
 
   forget(id: string): void {
+    const ws = this.open.get(id);
+    if (ws) ws.closed = true;
     this.open.delete(id);
+  }
+
+  /**
+   * Stop syncing `ws`'s folder: its workspace.json and every index entry for
+   * the folder go, and an open Workspace for it is closed. The design files,
+   * .heypcb/backup/, usage.log and any .heypcb-new copies stay. Call it
+   * holding `ws.lock`.
+   */
+  async unbind(ws: Workspace): Promise<void> {
+    try {
+      await fsp.unlink(await pathInside(ws.root, `${WORKSPACE_DIR}/${WORKSPACE_FILE}`));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    ws.closed = true;
+    if (this.open.get(ws.state.projectId)?.root === ws.root) this.forget(ws.state.projectId);
+    // A failure past this point leaves only an index entry, which forProject
+    // already ignores once the folder's workspace.json is gone.
+    await this.withIndexLock(async () => {
+      const idx = await this.index();
+      let changed = false;
+      for (const [key, root] of Object.entries(idx)) {
+        if (root === ws.root) {
+          delete idx[key];
+          changed = true;
+        }
+      }
+      if (changed) await this.writeIndex(idx);
+    });
   }
 }

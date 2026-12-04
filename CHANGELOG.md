@@ -9,6 +9,12 @@ agent will notice.
 
 ### This package
 
+- **`unbind_kicad_project` stops syncing a folder.** It removes the folder's
+  `.heypcb/workspace.json` and its entry in `workspaces.json`, and nothing
+  else: the KiCad files, backups, `.heypcb-new` copies and the HeyPCB project
+  stay. Calls with that project id keep running on HeyPCB without touching
+  the folder. A call that was already waiting on a folder when it was unbound
+  or rebound now skips the sync as well.
 - **Rebinding a local KiCad folder no longer leaves its old project able to
   sync it.** After `open_kicad_project` uses `rebind: true`, calls with the
   old project id still run on HeyPCB but no longer upload, download or

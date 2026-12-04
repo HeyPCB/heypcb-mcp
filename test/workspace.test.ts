@@ -419,6 +419,121 @@ test("a file open in KiCad (its lock file is there) is updated and named for a r
   assert.match((res.content as Array<{ text: string }>).at(-1)!.text, /open in KiCad: tell the user to reload/);
 });
 
+async function filesUnder(dir: string, prefix = ""): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${e.name}` : e.name;
+    if (e.isDirectory()) Object.assign(out, await filesUnder(path.join(dir, e.name), rel));
+    else out[rel] = await fsp.readFile(path.join(dir, e.name), "utf8");
+  }
+  return out;
+}
+
+test("unbind_kicad_project stops syncing the folder and leaves its files, backups and the HeyPCB project alone", async () => {
+  const { fake, home, root, id, call } = await bound();
+  const other = path.join(home, "projects", "other");
+  await fsp.cp(root, other, { recursive: true, filter: (src) => !src.includes(WORKSPACE_DIR) });
+  const otherOpened = await call("open_kicad_project", { path: other });
+  assert.equal(otherOpened.isError, undefined, JSON.stringify(otherOpened.structuredContent));
+  await fsp.mkdir(path.join(root, WORKSPACE_DIR, "backup", "r1"), { recursive: true });
+  await fsp.writeFile(path.join(root, WORKSPACE_DIR, "backup", "r1", "blinky.kicad_pcb"), "(kicad_pcb (backed up))\n");
+  await fsp.appendFile(path.join(root, WORKSPACE_DIR, "usage.log"), "earlier call\n");
+  const before = await filesUnder(root);
+  const remoteBefore = fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString();
+
+  const res = await call("unbind_kicad_project", { path: root, project: id });
+
+  assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
+  assert.equal(sc(res).unbound, true);
+  assert.equal(sc(res).project, id);
+  const after = await filesUnder(root);
+  assert.equal(after[`${WORKSPACE_DIR}/workspace.json`], undefined, "the binding is gone");
+  delete before[`${WORKSPACE_DIR}/workspace.json`];
+  assert.deepEqual(after, before, "the KiCad files, backups and usage log are untouched");
+  const index = JSON.parse(await fsp.readFile(path.join(home, ".config", "heypcb", "workspaces.json"), "utf8")) as Record<string, string>;
+  assert.deepEqual(Object.values(index), [other], "only the other folder's binding is left");
+
+  // The old id still works, on HeyPCB only: nothing goes up, nothing comes back.
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb"), "(kicad_pcb (version 20240108) (edited after unbind))\n");
+  const local = await filesUnder(root);
+  const putsBefore = puts(fake).length;
+  const read_ = await call("read_board", { project: id });
+  assert.equal(read_.isError, undefined, JSON.stringify(read_.structuredContent));
+  const edit = await call("edit_board", { project: id, text: "(server edit)" });
+  assert.equal(edit.isError, undefined, JSON.stringify(edit.structuredContent));
+  assert.equal(puts(fake).length, putsBefore);
+  assert.deepEqual(await filesUnder(root), local, "no file in the folder changed, not even usage.log");
+  assert.match(fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString(), /\(server edit\)/, "the call ran on HeyPCB");
+  assert.notEqual(remoteBefore, "");
+
+  const again = await call("unbind_kicad_project", { path: root, project: id });
+  assert.equal(again.isError, undefined, JSON.stringify(again.structuredContent));
+  assert.equal(sc(again).unbound, false);
+
+  const reopened = await call("open_kicad_project", { path: root });
+  assert.equal(reopened.isError, undefined, JSON.stringify(reopened.structuredContent));
+  assert.equal(sc(reopened).binding, "new");
+  assert.notEqual(sc(reopened).project.id, id);
+});
+
+test("unbind_kicad_project refuses a project id or server the folder is not bound to, changing nothing", async () => {
+  const { root, id, call } = await bound();
+  const file = Workspace.file(root);
+  const binding = await fsp.readFile(file, "utf8");
+
+  const wrong = await call("unbind_kicad_project", { path: root, project: "prj_someone_else" });
+  assert.equal(wrong.isError, true);
+  assert.equal(sc(wrong).code, "project_mismatch");
+  assert.equal(sc(wrong).bound, id);
+  const bad = await call("unbind_kicad_project", { path: root, project: "not a project id!" });
+  assert.equal(sc(bad).code, "bad_project");
+  const state = JSON.parse(binding);
+  state.apiBase = "https://staging.example";
+  await fsp.writeFile(file, JSON.stringify(state, null, 2) + "\n");
+  const elsewhere = await call("unbind_kicad_project", { path: root, project: id });
+  assert.equal(sc(elsewhere).code, "bound_elsewhere");
+  assert.equal(await fsp.readFile(file, "utf8"), JSON.stringify(state, null, 2) + "\n");
+  await fsp.writeFile(file, binding);
+  assert.equal(await fsp.readFile(file, "utf8"), binding);
+});
+
+test("unbind_kicad_project keeps both copies of a file in conflict and names them", async () => {
+  const { root, id, call } = await bound();
+  const file = Workspace.file(root);
+  const state = JSON.parse(await fsp.readFile(file, "utf8"));
+  state.conflicts = ["blinky.kicad_pcb"];
+  await fsp.writeFile(file, JSON.stringify(state, null, 2) + "\n");
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb.heypcb-new"), "(kicad_pcb (heypcb's copy))\n");
+  const mine = await read(root, "blinky.kicad_pcb");
+
+  const res = await call("unbind_kicad_project", { path: root, project: id });
+
+  assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
+  assert.deepEqual(sc(res).conflicts, [{ path: "blinky.kicad_pcb", heypcb_copy: "blinky.kicad_pcb.heypcb-new" }]);
+  assert.equal(await read(root, "blinky.kicad_pcb"), mine);
+  assert.equal(await read(root, "blinky.kicad_pcb.heypcb-new"), "(kicad_pcb (heypcb's copy))\n");
+});
+
+test("a Workspace dropped by a rebind or an unbind is closed, so a call still holding it does not sync", async () => {
+  const home = tmpDir();
+  const apiBase = "https://api.heypcb.ai";
+  const root = path.join(home, "board");
+  await fsp.mkdir(root, { recursive: true });
+  const state = (projectId: string): ConstructorParameters<typeof Workspace>[1] => ({ version: 1, projectId, apiBase, stem: "board", revision: null, files: {}, conflicts: [], boundAt: new Date().toISOString() });
+  const registry = new Workspaces(path.join(home, "workspaces.json"), apiBase);
+  const a = await registry.adopt(new Workspace(root, state("prj_a")));
+  await a.save();
+  const b = await registry.adopt(new Workspace(root, state("prj_b")));
+  await b.save();
+  assert.equal(a.closed, true, "the rebind closed the old project's Workspace");
+  assert.equal(b.closed, false);
+  assert.equal(await registry.forProject("prj_a"), null);
+  await registry.unbind(b);
+  assert.equal(b.closed, true);
+  assert.equal(await registry.forProject("prj_b"), null);
+  await assert.rejects(fsp.stat(Workspace.file(root)), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+});
+
 test("restore_local lists the backups and puts one back, backing up what it replaces", async () => {
   const { root, id, call } = await bound();
   const original = await read(root, "blinky.kicad_pcb");

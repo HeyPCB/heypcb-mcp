@@ -36,7 +36,7 @@ const LOCAL_NOTE =
   "This is HeyPCB's local MCP server (@heypcb/mcp). To work on a KiCad project on this computer, call open_kicad_project with its folder first and use the `project` id it returns: " +
   "every HeyPCB tool then keeps that folder in sync (your edits go up before a call, HeyPCB's come back after it, with backups). " +
   "It also adds upload_project (a one-off copy on HeyPCB of a KiCad project, or of an Altium, Eagle or EasyEDA board, which HeyPCB converts), save_export (HeyPCB's files to a folder here), " +
-  "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free) and restore_local. " +
+  "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free), restore_local and unbind_kicad_project (stop syncing a folder). " +
   "A tool that answers ok:false explains itself in `error` and says what to do in `fix`.";
 
 /** Tools whose result names the parts it put on the board, to install locally. */
@@ -192,17 +192,23 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
       throw err;
     }
     let result: CallToolResult;
+    const remoteOnly = async (): Promise<CallToolResult> => {
+      const res = await forward();
+      await spend.record(res, name, meta);
+      return res;
+    };
     if (!ws) {
-      result = await forward();
-      await spend.record(result, name, meta);
+      result = await remoteOnly();
     } else {
       // The server's own word on whether this tool changes the design; unknown (offline catalog) counts as changing.
       const tool = remote.tools?.find((t) => t.name === name);
       const mutating = tool?.annotations?.readOnlyHint !== true;
       const usageLog = path.join(ws.dir, "usage.log");
       const run = async (): Promise<CallToolResult> => {
+        // Unbound, or bound to another project, while this call waited: HeyPCB only.
+        if (ws.closed) return remoteOnly();
         let pushed: PushResult;
-        const doPush = () => push(ws, api, { signal: extra.signal });
+        const doPush = async (): Promise<PushResult> => (ws.closed ? { pushed: [], deleted: [] } : push(ws, api, { signal: extra.signal }));
         try {
           pushed = mutating ? await doPush() : await ws.lock.run(doPush);
         } catch (err) {
@@ -210,8 +216,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
           throw err;
         }
         const res = await forward();
-        await spend.record(res, name, meta, usageLog);
-        if (!mutating || res.isError) return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
+        await spend.record(res, name, meta, ws.closed ? undefined : usageLog);
+        if (!mutating || res.isError || ws.closed) return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
         let pulled: PullResult | null = null;
         const local = report(ws, pushed, null);
         try {
