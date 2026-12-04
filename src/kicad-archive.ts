@@ -58,21 +58,17 @@ function unsafeEntry(file: string, name: string): RefusalError {
   );
 }
 
-function checkedName(file: string, raw: Buffer, flags: number): string {
+function checkedName(file: string, raw: Buffer): string {
   if (raw.length === 0 || raw.length > MAX_ARCHIVE_NAME_BYTES) {
     throw invalidArchive(file, `an entry name is ${raw.length} bytes`);
   }
+  // Names are read as UTF-8 whether or not bit 11 says so: Info-ZIP's `zip`
+  // (macOS, Linux) writes UTF-8 names without setting it. A name in another
+  // code page is refused rather than guessed.
   let name: string;
   try {
-    if (flags & 0x0800) name = new TextDecoder("utf-8", { fatal: true }).decode(raw);
-    else {
-      if ([...raw].some((b) => b > 0x7f)) {
-        throw invalidArchive(file, "a non-ASCII entry name is not marked as UTF-8");
-      }
-      name = raw.toString("ascii");
-    }
-  } catch (err) {
-    if (err instanceof RefusalError) throw err;
+    name = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
     throw invalidArchive(file, "an entry name is not valid UTF-8");
   }
   const pathName = name.endsWith("/") ? name.slice(0, -1) : name;
@@ -180,7 +176,7 @@ function readEntries(file: string, zip: Buffer): Map<string, ArchiveEntry> {
       throw invalidArchive(file, "ZIP64 entries are unsupported");
     }
     const rawName = zip.subarray(at + 46, at + 46 + nameBytes);
-    const name = checkedName(file, rawName, flags);
+    const name = checkedName(file, rawName);
     const directory = name.endsWith("/") || (externalAttributes & 0x10) !== 0;
     const unixMode = madeBy >> 8 === 3 ? (externalAttributes >>> 16) & 0xffff : 0;
     const fileType = unixMode & 0o170000;
@@ -218,7 +214,7 @@ function readEntries(file: string, zip: Buffer): Map<string, ArchiveEntry> {
     try {
       data = method === 0
         ? Buffer.from(compressed)
-        : inflateRawSync(compressed, { maxOutputLength: uncompressedBytes });
+        : inflateRawSync(compressed, { maxOutputLength: Math.max(1, uncompressedBytes) });
     } catch {
       throw invalidArchive(file, `${name} cannot be decompressed safely`);
     }
@@ -230,6 +226,12 @@ function readEntries(file: string, zip: Buffer): Map<string, ArchiveEntry> {
   }
   if (at !== centralAt + centralBytes) throw invalidArchive(file, "the central directory size is inconsistent");
   return out;
+}
+
+/** What macOS adds to a ZIP it makes: the `__MACOSX/` folder and AppleDouble `._name` files. */
+function macMetadata(name: string): boolean {
+  const parts = name.split("/");
+  return parts[0] === "__MACOSX" || parts[parts.length - 1].startsWith("._");
 }
 
 function projectCandidate(entries: Map<string, ArchiveEntry>, archive: string): { root: string; stem: string } {
@@ -376,7 +378,8 @@ function addLibrary(w: ArchiveWalker, relUri: string): void {
   }
 }
 
-function collectEntries(archive: string, archiveBytes: number, entries: Map<string, ArchiveEntry>): ArchiveCollection {
+function collectEntries(archive: string, archiveBytes: number, all: Map<string, ArchiveEntry>): ArchiveCollection {
+  const entries = new Map([...all].filter(([name]) => !macMetadata(name)));
   const { root, stem } = projectCandidate(entries, archive);
   const w = new ArchiveWalker(archive, entries, root);
   w.add(`${stem}.kicad_pcb`, "board");
@@ -419,6 +422,7 @@ function collectEntries(archive: string, archiveBytes: number, entries: Map<stri
     w.skipped.push({ path: rel, reason });
     alreadySkipped.add(rel);
   }
+  for (const name of all.keys()) if (macMetadata(name)) w.skipped.push({ path: name, reason: "macos_metadata" });
   w.skipped.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const missing = w.missing.filter(
     (entry) => !["project", "rules", "sym_lib_table", "fp_lib_table", "board"].includes(entry.kind)

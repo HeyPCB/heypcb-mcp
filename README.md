@@ -261,9 +261,11 @@ Pass a `.zip` made by `save_export` or another KiCad project archive directly:
 The project may be at the archive root or inside one wrapper folder. The ZIP
 must contain one project; several `.kicad_pro`/`.kicad_pcb` projects are
 refused with their candidates. Stored and deflated, unencrypted entries are
-supported. Unsafe or duplicate paths, links, unsupported compression, names
-over 1,024 bytes, more than 4,096 entries, an entry over 50 MiB, an archive
-over 100 MiB, or more than 100 MiB uncompressed are refused.
+supported, and entry names must be UTF-8. The `__MACOSX/` folder and `._`
+files that macOS adds are skipped. Unsafe or duplicate paths, links,
+unsupported compression, names over 1,024 bytes, more than 4,096 entries, an
+entry over 50 MiB, an archive over 100 MiB, or more than 100 MiB uncompressed
+are refused.
 
 The archive is inspected entirely in memory. HeyPCB never extracts it into
 your folders and never uploads it unchanged: the tool follows the selected

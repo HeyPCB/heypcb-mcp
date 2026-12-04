@@ -83,7 +83,7 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     title: "Upload a board or project",
     description:
       "Upload a board or project from this computer to HeyPCB as a NEW, separate HeyPCB project (a copy: nothing syncs back). To work on a KiCad project in its folder, use open_kicad_project instead. " +
-      "`path` is the project's folder, a KiCad project ZIP, or one of its files; ~ is your home folder. A ZIP is validated in memory and repacked with only the selected project files; it is never extracted or sent unchanged. " +
+      "`path` is the project's folder, one of its files, or a KiCad project's ZIP (never unpacked; only the project's files go up); ~ is your home folder. " +
       "A KiCad project goes up zipped: the board, the root schematic and every sub-sheet it names, the .kicad_pro, .kicad_dru, sym-lib-table / fp-lib-table and the project-local libraries they name — " +
       "never 3D models, backups, .kicad_prl or what .heypcbignore names. " +
       "A board from another tool goes up as it is and HeyPCB converts it into a KiCad project on import: an Altium .PcbDoc, an Eagle (or KiCad 3) .brd, an EasyEDA .json or .epro. " +
