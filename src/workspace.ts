@@ -142,7 +142,7 @@ export class Workspace {
       refusal(
         "workspace_unbound",
         `${this.root} was unbound, or bound to another project, while this call was syncing it, so nothing more was synced there.`,
-        "Nothing on HeyPCB was undone. Later calls with this project run on HeyPCB without syncing this folder; open_kicad_project binds it again."
+        "Nothing on HeyPCB was undone. Later calls with this project run on HeyPCB without syncing this folder."
       )
     );
   }
