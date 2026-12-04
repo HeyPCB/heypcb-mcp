@@ -15,7 +15,7 @@ import { CredentialStore } from "../src/credentials.ts";
 import { startServer } from "../src/server.ts";
 import { Auth } from "../src/auth.ts";
 import { RefusalError } from "../src/refusal.ts";
-import { FileApi, Workspace, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
+import { FileApi, Workspace, Workspaces, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
 import { startFakeHeypcb, type FakeOptions } from "./fake-heypcb.ts";
 import { configFor, copyFixture, TEST_KEY, tmpDir } from "./helpers.ts";
 
@@ -146,6 +146,174 @@ test("explicit rebinding still creates a new project when the old workspace cann
   assert.equal(fake.requests.filter((r) => r.path === "/v1/projects/import").length, 2);
   mocked.mock.restore();
   assert.equal(JSON.parse(await fsp.readFile(file, "utf8")).projectId, sc(result).project.id);
+});
+
+test("concurrent workspace registries preserve both bindings with a private atomic index", async () => {
+  const home = tmpDir();
+  const index = path.join(home, ".config", "heypcb", "workspaces.json");
+  const apiBase = "https://api.heypcb.ai";
+  const state = (projectId: string): ConstructorParameters<typeof Workspace>[1] => ({
+    version: 1,
+    projectId,
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+  const rootA = path.join(home, "a");
+  const rootB = path.join(home, "b");
+  await Promise.all([
+    new Workspaces(index, apiBase).adopt(new Workspace(rootA, state("prj_a"))),
+    new Workspaces(index, apiBase).adopt(new Workspace(rootB, state("prj_b"))),
+  ]);
+
+  assert.deepEqual(JSON.parse(await fsp.readFile(index, "utf8")), {
+    [`${apiBase} prj_a`]: rootA,
+    [`${apiBase} prj_b`]: rootB,
+  });
+  if (process.platform !== "win32") {
+    assert.equal((await fsp.stat(index)).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(
+    (await fsp.readdir(path.dirname(index))).filter(
+      (name) => name !== "workspaces.json"
+    ),
+    [],
+    "no lock or temporary file remains"
+  );
+});
+
+test("a stale workspace-index lock is recovered", async () => {
+  const home = tmpDir();
+  const index = path.join(home, "config", "workspaces.json");
+  const lock = index + ".lock";
+  await fsp.mkdir(path.dirname(index), { recursive: true });
+  await fsp.writeFile(lock, "ended process\n");
+  const old = new Date(Date.now() - 60_000);
+  await fsp.utimes(lock, old, old);
+  const apiBase = "https://api.heypcb.ai";
+  const ws = new Workspace(path.join(home, "board"), {
+    version: 1,
+    projectId: "prj_after_stale_lock",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+
+  await new Workspaces(index, apiBase).adopt(ws);
+
+  assert.equal(
+    JSON.parse(await fsp.readFile(index, "utf8"))[
+      `${apiBase} prj_after_stale_lock`
+    ],
+    ws.root
+  );
+  await assert.rejects(fsp.stat(lock), (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+});
+
+test("a failed atomic workspace-index replacement keeps the previous index", async (t) => {
+  const home = tmpDir();
+  const index = path.join(home, "config", "workspaces.json");
+  const apiBase = "https://api.heypcb.ai";
+  const first = new Workspace(path.join(home, "first"), {
+    version: 1,
+    projectId: "prj_first",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+  const registry = new Workspaces(index, apiBase);
+  await registry.adopt(first);
+  const before = await fsp.readFile(index);
+  const rename = fsp.rename;
+  t.mock.method(fsp, "rename", async (...args: Parameters<typeof fsp.rename>) => {
+    const to = args[1];
+    if (to === index) {
+      throw Object.assign(new Error("simulated replacement failure"), {
+        code: "EIO",
+      });
+    }
+    return rename(...args);
+  });
+  const second = new Workspace(path.join(home, "second"), {
+    version: 1,
+    projectId: "prj_second",
+    apiBase,
+    stem: "board",
+    revision: null,
+    files: {},
+    conflicts: [],
+    boundAt: new Date().toISOString(),
+  });
+
+  await assert.rejects(registry.adopt(second), /simulated replacement failure/);
+
+  assert.deepEqual(await fsp.readFile(index), before);
+  assert.deepEqual(
+    (await fsp.readdir(path.dirname(index))).filter(
+      (name) => name !== "workspaces.json"
+    ),
+    [],
+    "the lock and failed temporary file are removed"
+  );
+});
+
+test("rebinding evicts the old project mapping before it can sync the folder again", async () => {
+  const { fake, home, root, id: oldId, call } = await bound();
+  const rebound = await call("open_kicad_project", { path: root, rebind: true });
+  assert.equal(rebound.isError, undefined, JSON.stringify(rebound.structuredContent));
+  const newId = sc(rebound).project.id as string;
+  assert.notEqual(newId, oldId);
+  assert.equal(JSON.parse(await read(root, `${WORKSPACE_DIR}/workspace.json`)).projectId, newId);
+
+  const index = JSON.parse(await fsp.readFile(path.join(home, ".config", "heypcb", "workspaces.json"), "utf8")) as Record<string, string>;
+  const entriesForRoot = Object.entries(index).filter(([, indexedRoot]) => indexedRoot === root);
+  assert.equal(entriesForRoot.length, 1);
+  assert.ok(entriesForRoot[0][0].endsWith(` ${newId}`));
+
+  const localEdit = "(kicad_pcb (version 20240108) (after rebind local edit))\n";
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb"), localEdit);
+  const putsBefore = puts(fake).length;
+  const callsBefore = fake.rpc.filter((r) => r.method === "tools/call").length;
+
+  const oldCall = await call("read_board", { project: oldId });
+  assert.equal(oldCall.isError, undefined, JSON.stringify(oldCall.structuredContent));
+  assert.equal(fake.rpc.filter((r) => r.method === "tools/call").length, callsBefore + 1, "the old project call still reaches HeyPCB");
+  assert.equal(puts(fake).length, putsBefore, "the old project no longer syncs this folder");
+  assert.notEqual(fake.projects.get(oldId)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+  assert.equal(JSON.parse(await read(root, `${WORKSPACE_DIR}/workspace.json`)).projectId, newId, "the old call cannot restore its stale binding");
+
+  const newCall = await call("read_board", { project: newId });
+  assert.equal(newCall.isError, undefined, JSON.stringify(newCall.structuredContent));
+  assert.equal(puts(fake).length, putsBefore + 1, "the new project still syncs this folder");
+  assert.equal(fake.projects.get(newId)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+});
+
+test("a cached project mapping is ignored when the folder's binding changed elsewhere", async () => {
+  const { fake, root, id, call } = await bound();
+  const file = Workspace.file(root);
+  const state = JSON.parse(await fsp.readFile(file, "utf8"));
+  state.projectId = "prj_rebound_elsewhere";
+  await fsp.writeFile(file, JSON.stringify(state, null, 2) + "\n");
+  const localEdit = "(kicad_pcb (version 20240108) (changed after external rebind))\n";
+  await fsp.writeFile(path.join(root, "blinky.kicad_pcb"), localEdit);
+  const putsBefore = puts(fake).length;
+  const callsBefore = fake.rpc.filter((r) => r.method === "tools/call").length;
+
+  const result = await call("read_board", { project: id });
+  assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  assert.equal(fake.rpc.filter((r) => r.method === "tools/call").length, callsBefore + 1, "the remote call still runs");
+  assert.equal(puts(fake).length, putsBefore, "the stale cached mapping does not sync");
+  assert.notEqual(fake.projects.get(id)!.files.get("blinky.kicad_pcb")!.toString(), localEdit);
+  assert.equal(JSON.parse(await fsp.readFile(file, "utf8")).projectId, "prj_rebound_elsewhere");
 });
 
 test("sync round trip: an edit here goes up before the call, HeyPCB's change comes back after it, with a backup", async () => {

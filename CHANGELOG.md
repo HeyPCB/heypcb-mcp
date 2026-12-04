@@ -9,6 +9,14 @@ agent will notice.
 
 ### This package
 
+- **Rebinding a local KiCad folder no longer leaves its old project able to
+  sync it.** After `open_kicad_project` uses `rebind: true`, calls with the
+  old project id still run on HeyPCB but no longer upload, download or
+  rewrite files in the folder now bound to the new project.
+- **Concurrent local MCP processes keep every workspace binding.** Updates to
+  `workspaces.json` are serialized across processes and replace the index
+  atomically, so one agent binding a folder cannot lose another agent's
+  simultaneous binding or leave a partial index behind.
 - **`upload_project` accepts existing KiCad project ZIPs.** Archives are
   validated entirely in memory and repacked with only the selected project
   files, so unsafe paths, links, ambiguous projects, unsupported compression
