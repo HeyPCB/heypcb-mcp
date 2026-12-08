@@ -27,25 +27,27 @@ Every tool is listed under [Tools](#tools).
 
 ### On heypcb.ai
 
-A smaller board that Claude Code built with `build_board`, in the heypcb.ai
-editor: the PCB, and the schematic around its ATtiny85:
+The same board in the heypcb.ai editor, forked from its Circuit World
+page: the PCB, with Inky's chat panel on the left, and one section of the
+schematic, the first PCA9685 servo driver:
 
-![The board's PCB in the heypcb.ai editor: a 40 by 20 mm two-layer board with the USB-C connector J1 at the left edge, the ISP header J2, four WS2812B LEDs D1 to D4 along the top, their capacitors, and the button SW1, all routed, with a copper pour](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/board-pcb.png)
+![The hexapod controller's PCB in the heypcb.ai editor: Inky's chat panel on the left, the 65 by 48 mm two-layer board in the middle with the STM32G0B1 U1, the PCA9685 drivers U2 and U3, USB-C J1 at the top edge, the servo power terminal J2 at the bottom and the servo headers around the edges, all routed, with ground pours; the editor's tools on the right, and 0 airwires and 26 DRC warnings in the bar below](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/hexapod-pcb.png)
 
-![Part of the board's schematic in the heypcb.ai editor: the decoupling capacitors C1 to C5 (100nF) and C6 (10uF) on 5V, and the left side of the ATtiny85 U1, with RESET on PB5 pulled up by R4 10k, LED_DATA on PB3 through R1 330R to LED_DIN, and the button SW1 on PB4](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/board-schematic.png)
+![One section of the hexapod controller's schematic in the heypcb.ai editor, "I/O expander 1 — PCA9685": the PCA9685PW U2 with I2C_SCL and I2C_SDA pulled up to 3V3 by R3 and R4 (4.7k), its OE pin on PWM_OE_N pulled up by R5 (10k), A0 to A5 tied to GND, decoupling C4 (100nF) and C8 (4.7uF), and LED0 to LED8 driving the PWM pins of the left legs' nine servos: the headers J4 to J11 drawn here, and J3 for L1's coxa, which has a section of its own](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/hexapod-schematic.png)
 
 ### Change it by asking
 
-From Claude Code: the request and Claude's `ask_inky` call, then its
-answer once Inky finished. `ask_inky` returns while Inky is still working;
-the 7 minutes of `wait_for_turn` calls in between are cut at the dashed
-line:
+From Claude Code, on a fork of the same board: the request, Claude's
+`ask_inky` call, and its answer once Inky finished; the whole exchange took
+4 minutes 47 seconds. Cut at the dashed lines: first Claude's reads of the
+board and the checkpoint it saved, then the `wait_for_turn` calls while
+Inky worked and the checks Claude made of its own:
 
-![A Claude Code session: the request to make the board 48 mm long with two M2 mounting holes at the right end, Claude's call to heypcb's Ask Inky tool with the project and that message, and, below a dashed line where the wait is cut, Claude's answer after Inky finished: 48 by 20 mm, two 2.2 mm holes for M2 screws, the parts and routing where they were, all 51 connections routed with 3 more vias (now 30), 0 DRC errors, and a note that the last save has not been re-checked yet](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/claude-code-ask-inky.png)
+![A Claude Code session: the request to add four M3 mounting holes to the hexapod controller, one in each corner, making the board bigger as needed and keeping the parts and routing where they are; Claude's call to heypcb's Ask Inky tool with that request in more detail; and, below a dashed line, Claude's answer: the board went from 65 by 48 to 83 by 48 mm, with a 9 mm strip added on the left and right so the USB-C port and terminal block stay at the edge; holes H1 to H4 are 3.2 mm non-plated M3 holes at (4.5, 4.5), (78.5, 4.5), (4.5, 43.5) and (78.5, 43.5); the ground fills still cover only the original area; all 47 original parts are where they were, with 753 tracks and 149 vias; 0 DRC errors, 151 of 151 connections routed, the same 26 warnings; and the fab check now reads 15 checks passed, 2 warnings, one of them new and not yet identified](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/hexapod-ask-inky.png)
 
 The board before and after, at the same scale:
 
-![get_board_image's 3D render of the board before and after the change, at the same scale: before, 40 by 20 mm; after, 48 by 20 mm, with the same parts in the same places and two M2 mounting holes at the right end, the copper pour extended a little and kept clear of them](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/ask-inky-before-after.png)
+![get_board_image's 3D render of the hexapod controller before and after the change, at the same scale: before, 65 by 48 mm; after, 83 by 48 mm, with every part in the same place and a bare 9 mm strip on the left and right, each with two M3 mounting holes, one in each corner](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/hexapod-before-after.png)
 
 ## Quick start
 
@@ -193,9 +195,9 @@ tools are rate-limited.
 </details>
 
 `preview_board` shows your agent what it built. Here it highlights the
-LEDs' data chain, from the series resistor through D1 to D4:
+hexapod controller's I2C bus, from the STM32G0B1 to both PCA9685 drivers:
 
-![preview_board's picture of the same board: every track dimmed, and the four nets of the WS2812B data chain, LED_DIN, LED_1_TO_2, LED_2_TO_3 and LED_3_TO_4, drawn bright cyan](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/preview-board.png)
+![preview_board's picture of the hexapod controller: every track dimmed, and the two I2C nets, I2C_SCL and I2C_SDA, drawn bright cyan from the STM32G0B1 U1 to the PCA9685 drivers U2 and U3 and the pull-up resistors R3 and R4](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/hexapod-preview-board.png)
 
 ## The local server (this package)
 
@@ -510,10 +512,11 @@ no billing data, the total says it was not measured; it does not show zero.
 
 The source is at https://github.com/HeyPCB/heypcb-mcp. Issues and pull
 requests are welcome there; see `CONTRIBUTING.md`, and send security
-reports as described in `SECURITY.md`. Releases are mirrored there from
-HeyPCB's own repository. That GitHub repository's CI then publishes each
-release to npm with provenance, so npm links each version to the commit
-and the build that made it.
+reports as described in `SECURITY.md`. Every push to its `main` branch is
+a release: its CI publishes the package to npm with provenance, so npm
+links each version to the commit and the build that made it, and tags the
+commit with a GitHub release. Releases are also mirrored there from
+HeyPCB's own repository.
 
 <details>
 <summary><b>Development</b></summary>
@@ -528,10 +531,13 @@ pnpm run build         # dist/cli.js, one bundled file
 pnpm run test:smoke    # the built file over stdio
 ```
 
-Releasing: bump `version` in `package.json` and `src/version.ts` (a test
-holds them equal) and add the release to `CHANGELOG.md`. When that commit
-reaches `main` in heypcb-mcp, its CI publishes it to npm, with provenance, if
-that version is not on npm yet.
+Releasing: merge to `main` in heypcb-mcp. Its CI publishes the next patch
+version to npm, with provenance, tags the commit `v<version>` and makes the
+GitHub release, with GitHub's list of the pull requests in it. For another
+version, bump `version` in `package.json` and `src/version.ts` (a test holds
+them equal) past the newest on npm; add a `CHANGELOG.md` section for that
+version and the release opens with it. `[skip ci]` in the commit message
+releases nothing.
 
 </details>
 
