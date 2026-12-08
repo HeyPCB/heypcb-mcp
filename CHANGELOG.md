@@ -5,6 +5,21 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.10
+
+### This package
+
+- **The README opens with a new cover.** It shows a real board: a hexapod
+  controller that Inky designed on heypcb.ai from one brief, with the brief,
+  what `get_board` reports about the board, and its labelled 3D view. GitHub
+  shows a dark version to readers in dark mode.
+- **Plainer README text.** The opening, the billing caps, the ZIP upload
+  limits, part-library installation and what happens when a connection drops
+  are rewritten in plain words. No behaviour changed.
+
+The package's code is the same as in 0.1.9; this release updates the README
+that npm shows.
+
 ## 0.1.9
 
 ### This package
