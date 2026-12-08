@@ -5,6 +5,25 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.11
+
+### This package
+
+- **Every push to `main` is a release.** CI publishes the next patch version
+  to npm with provenance unless `package.json` names a newer one, tags the
+  commit `v<version>` and makes its GitHub release, opening with this
+  file's section for that version. Before, a push published only when its
+  version was new, and GitHub releases were made by hand (0.1.7 to 0.1.10
+  got theirs afterwards). A re-run of a released commit publishes nothing, and a run whose
+  commit is no longer `main`'s tip leaves the release to the newer run.
+- **README pictures of the hexapod controller, in today's heypcb.ai
+  editor.** The editor's PCB and schematic, an `ask_inky` session from
+  Claude Code that added four M3 mounting holes (65 × 48 → 83 × 48 mm,
+  nothing moved), the board before and after, and `preview_board` on its
+  I2C bus. They replace the pictures of the ATtiny85 strip.
+
+The package's code is the same as in 0.1.10.
+
 ## 0.1.10
 
 ### This package
