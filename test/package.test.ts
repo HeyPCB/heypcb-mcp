@@ -86,6 +86,10 @@ test("the public repository's CI tests every pull request and is the one publish
   assert.match(ci, /id-token: write/);
   assert.match(ci, /NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
   assert.match(ci, /node scripts\/release-check\.mjs/);
+  // Every push to main is a release: the version is stamped on CI's own checkout, then tagged and released on GitHub.
+  assert.match(ci, /node scripts\/release-stamp\.mjs "\$\{\{ steps\.release\.outputs\.version \}\}"/);
+  assert.match(ci, /contents: write/);
+  assert.match(ci, /gh release create "v\$VERSION" --verify-tag/);
   assert.doesNotMatch(ci, /\.\.\//, "nothing outside the package: the public repository holds only it");
   for (const doc of ["CONTRIBUTING.md", "SECURITY.md"]) {
     assert.ok(existsSync(path.join(root, "mirror", doc)) || existsSync(path.join(root, doc)), doc);
