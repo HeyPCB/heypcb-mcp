@@ -1,8 +1,10 @@
 # Contributing to @heypcb/mcp
 
 This repository is published from HeyPCB's monorepo: each release is
-mirrored here as one commit ("Release <version> (monorepo <sha>)"), and
-this repository's CI publishes it to npm with provenance.
+mirrored here as one commit ("Release <version> (monorepo <sha>)"). Every
+push to `main` is a release: this repository's CI publishes it to npm with
+provenance (the next patch version, unless `package.json` names a newer
+one), tags the commit and makes its GitHub release.
 
 - **Issues**: open them here — bugs, questions, agents or platforms that do
   not work, ideas.
