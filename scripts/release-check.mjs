@@ -1,31 +1,24 @@
-// Should this commit publish? Compares package.json's version with npm's.
+// Which version does this push to main release? Every push to main is a
+// release; release-lib.mjs's planRelease says which version, from:
 //
-//   new version (or a package npm has never seen) -> publish=yes
-//   the version npm already has                   -> publish=no  (exit 0: nothing to do)
-//   a version OLDER than npm's latest             -> exit 1      (a mistake; npm would make it `latest`)
-//   npm cannot be asked                           -> exit 1      (never guess)
+//   - package.json's version,
+//   - the versions npm has (npm cannot be asked -> exit 1: never guess),
+//   - the v<x.y.z> tags and main's tip on GitHub (`git ls-remote origin`),
+//   - this commit ($GITHUB_SHA, else HEAD).
 //
-// Writes `publish=yes|no` to $GITHUB_OUTPUT when it is set.
+// Writes version, publish, tagged and release (yes|no) to $GITHUB_OUTPUT when
+// it is set. Run it by hand to see what a push of HEAD would release.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync } from "node:fs";
+import { planRelease } from "./release-lib.mjs";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-const mine = pkg.version;
+const run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
-function cmp(a, b) {
-  const pa = a.split(/[.+-]/).slice(0, 3).map(Number);
-  const pb = b.split(/[.+-]/).slice(0, 3).map(Number);
-  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] < pb[i] ? -1 : 1;
-  return 0;
-}
-
-let versions = [];
-let latest = null;
+let npmVersions = [];
 try {
-  const out = execFileSync("npm", ["view", pkg.name, "versions", "dist-tags.latest", "--json"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  const parsed = JSON.parse(out);
-  versions = Array.isArray(parsed.versions) ? parsed.versions : [parsed.versions].filter(Boolean);
-  latest = parsed["dist-tags.latest"] ?? null;
+  const parsed = JSON.parse(run("npm", ["view", pkg.name, "versions", "--json", "--prefer-online"]));
+  npmVersions = Array.isArray(parsed) ? parsed : [parsed].filter(Boolean);
 } catch (err) {
   const text = `${err.stdout ?? ""}${err.stderr ?? ""}`;
   if (!/E404|404 Not Found|is not in this registry/.test(text)) {
@@ -34,15 +27,42 @@ try {
   }
 }
 
-let publish;
-if (versions.includes(mine)) {
-  console.log(`[release-check] ${pkg.name}@${mine} is already on npm: nothing to publish.`);
-  publish = "no";
-} else if (latest && cmp(mine, latest) < 0) {
-  console.error(`[release-check] ${pkg.name}@${mine} is older than npm's latest (${latest}). Bump package.json and src/version.ts past it.`);
+let refs;
+try {
+  refs = run("git", ["ls-remote", "--tags", "--heads", "origin"]);
+} catch (err) {
+  console.error(`[release-check] HOLD: GitHub's tags and main could not be read:\n${err.stderr ?? err}`);
   process.exit(1);
-} else {
-  console.log(`[release-check] ${pkg.name}@${mine} is new${latest ? ` (npm has ${latest})` : " (first publish)"}: publishing.`);
-  publish = "yes";
 }
-if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish}\nversion=${mine}\n`);
+const byTag = new Map();
+let mainHead = null;
+for (const line of refs.split("\n")) {
+  const [sha, ref] = line.trim().split(/\s+/);
+  if (!ref) continue;
+  if (ref === "refs/heads/main") mainHead = sha;
+  const m = ref.match(/^refs\/tags\/(.+?)(\^\{\})?$/);
+  // An annotated tag is listed twice; its ^{} line is the commit it points at.
+  if (m && (m[2] || !byTag.has(m[1]))) byTag.set(m[1], sha);
+}
+const tags = [...byTag].map(([name, sha]) => ({ name, sha }));
+const head = process.env.GITHUB_SHA || run("git", ["rev-parse", "HEAD"]).trim();
+
+let plan;
+try {
+  plan = planRelease({ pkgVersion: pkg.version, npmVersions, tags, head, mainHead });
+} catch (err) {
+  console.error(`[release-check] HOLD: ${err.message}`);
+  process.exit(1);
+}
+console.log(
+  plan.version
+    ? `[release-check] ${pkg.name}@${plan.version}: ${plan.why}${plan.publish ? " Publishing." : " Nothing to publish."}`
+    : `[release-check] ${head.slice(0, 7)}: ${plan.why}`,
+);
+if (process.env.GITHUB_OUTPUT) {
+  const yes = (b) => (b ? "yes" : "no");
+  appendFileSync(
+    process.env.GITHUB_OUTPUT,
+    `version=${plan.version ?? ""}\npublish=${yes(plan.publish)}\ntagged=${yes(plan.tagged)}\nrelease=${yes(plan.release)}\n`,
+  );
+}
