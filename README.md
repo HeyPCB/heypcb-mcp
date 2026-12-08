@@ -1,28 +1,22 @@
 # @heypcb/mcp
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/board-3d.png" width="760" alt="3D view on heypcb.ai of a 40 by 20 mm board that Claude Code built through this MCP server with build_board: a USB-C connector, a 2 by 3 pin ISP header, four WS2812B RGB LEDs in a row and a push button on a green board">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/cover-dark.png">
+    <img src="https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/cover-light.png" width="830" alt="Brief in. Board out. On the left, the brief: build a hexapod controller with 18 standard PWM servo outputs, an external regulated 5 to 6 V servo supply, and USB-C for programming. Below it, Inky 1.0 made the schematic, parts, placement and routing, and get_board reports 65 by 48 mm, 47 parts, 87 nets, 151 of 151 connections routed, 0 DRC errors, ready to order. On the right, HeyPCB's 3D view of that board from above, with the USB-C connector J1, the two PCA9685 servo drivers U2 and U3, the STM32G0B1 microcontroller U1, the servo power terminal J2 and the 18 servo headers J3 to J20 labelled. Below, the install command: claude mcp add --transport http heypcb https://api.heypcb.ai/mcp">
+  </picture>
 </p>
-<p align="center"><sub>Built from Claude Code with <code>build_board</code>: one brief in, a board ready to order out (all 15 fab checks passed; 4 DRC warnings left).</sub></p>
+<p align="center"><sub>Inky, HeyPCB's design agent, designed this board on heypcb.ai from that one brief: an STM32G0B1, two PCA9685 servo drivers and 18 servo headers on 65 × 48 mm, all 151 connections routed. HeyPCB's fab check says ready to order (16 checks passed, 2 warnings; DRC: 0 errors, 26 warnings). <code>build_board</code> runs the same agent.</sub></p>
 
 HeyPCB for AI agents. Add HeyPCB to Claude Code, Codex, Cursor or Claude
-Desktop and design real KiCad boards from your agent: HeyPCB's server does
-the engineering (Inky's design agent, parts, placement, routing, DRC/ERC,
-fab checks), and your agent calls a few high-level tools such as
-`build_board`, `get_board`, `check_board` and `export`. Or your agent
-designs the board itself with HeyPCB's parts library, proven circuit blocks
-and checks: `search_parts`, `get_part`, `add_parts`, `add_block`, `connect`,
-`get_netlist` and the rest of the parts and circuit tools, then lays it out
-with `set_board_outline`, `set_board_rules`, `move_part`, `lock_parts`,
-`add_ground_pour` and `get_board_layout`, and takes it to fab-ready by
-following `check_board`: every finding names the call that fixes it
-(`fixWith`). It sees what it built with `preview_board` (chosen layers,
-highlighted nets and parts, open connections), measures it with
-`inspect_net`, `inspect_part` and `check_placement`, says where parts go with
-`set_placement_rules`, controls copper with `rip_up_net`, `add_pour`,
-`add_keepout` and `stitch_vias`, goes back through the board's history with
-`list_history`, `restore_board` and `redo`, and reads the playbook with
-`get_guide`.
+Desktop and design real KiCad boards from your agent.
+
+HeyPCB's server can do the engineering for you, or your agent can design
+the board itself with HeyPCB's parts library, proven circuit blocks and
+checks. Either way, your agent can look at what it built (`preview_board`),
+measure it (`inspect_net`, `inspect_part`, `check_placement`) and go back
+through the board's history (`list_history`, `restore_board`, `redo`).
+Every tool is listed under [Tools](#tools).
 
 ## Two ways to design
 
@@ -33,8 +27,8 @@ highlighted nets and parts, open connections), measures it with
 
 ### On heypcb.ai
 
-The same board in the heypcb.ai editor: the PCB, and the schematic around
-the ATtiny85:
+A smaller board that Claude Code built with `build_board`, in the heypcb.ai
+editor: the PCB, and the schematic around its ATtiny85:
 
 ![The board's PCB in the heypcb.ai editor: a 40 by 20 mm two-layer board with the USB-C connector J1 at the left edge, the ISP header J2, four WS2812B LEDs D1 to D4 along the top, their capacitors, and the button SW1, all routed, with a copper pour](https://raw.githubusercontent.com/HeyPCB/heypcb-mcp/main/docs/images/board-pcb.png)
 
@@ -65,9 +59,9 @@ claude mcp add --transport http heypcb https://api.heypcb.ai/mcp
 [![Add to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/install-mcp?name=heypcb&config=eyJ1cmwiOiJodHRwczovL2FwaS5oZXlwY2IuYWkvbWNwIn0%3D)
 
 claude.ai (as a custom connector) takes the same URL. Codex cannot sign in
-to the remote server (since codex-cli 0.165 it refuses an approve page on
-another origin than the issuer), so give Codex the local server below. One
-paste adds it and signs it in with a code:
+to the remote server: since codex-cli 0.165 it refuses an approval page on
+a different origin from the issuer. Give Codex the local server instead.
+This one line adds it and signs it in with a code:
 
 ```sh
 codex mcp add heypcb -- npx -y @heypcb/mcp && npx -y @heypcb/mcp login
@@ -259,14 +253,17 @@ Pass a `.zip` made by `save_export` or another KiCad project archive directly:
 }
 ```
 
-The project may be at the archive root or inside one wrapper folder. The ZIP
-must contain one project; several `.kicad_pro`/`.kicad_pcb` projects are
-refused with their candidates. Stored and deflated, unencrypted entries are
-supported, and entry names must be UTF-8. The `__MACOSX/` folder and `._`
-files that macOS adds are skipped. Unsafe or duplicate paths, links,
-unsupported compression, names over 1,024 bytes, more than 4,096 entries, an
-entry over 50 MiB, an archive over 100 MiB, or more than 100 MiB uncompressed
-are refused.
+The project can sit at the archive root or inside one wrapper folder. The
+ZIP must hold one project: if it holds several `.kicad_pro`/`.kicad_pcb`
+projects, it is refused and the refusal lists them. Entries must be stored
+or deflated, not encrypted, with UTF-8 names. The `__MACOSX/` folder and
+`._` files that macOS adds are skipped.
+
+A ZIP is refused if it has:
+
+- unsafe or duplicate paths, links, or unsupported compression;
+- a name over 1,024 bytes, more than 4,096 entries, or an entry over 50 MiB;
+- more than 100 MiB, packed or unpacked.
 
 The archive is inspected entirely in memory. HeyPCB never extracts it into
 your folders and never uploads it unchanged: the tool follows the selected
@@ -377,8 +374,9 @@ keeps the folder in sync:
   HeyPCB's version is written beside it as `<file>.heypcb-new`, and syncing
   waits until you choose (`on_conflict: "take_heypcb"` or `"keep_local"`).
   The same choice resolves an edit made on heypcb.ai and here at once;
-- part-library installation is not advertised yet: the current API does not
-  serve the required part assets. Direct `install_parts` attempts refuse before writing.
+- installing parts into the project's own libraries is not offered yet,
+  because the API does not serve the part files it needs. A direct
+  `install_parts` call is refused before it writes anything.
 
 The project stays a normal KiCad project: open it in KiCad at any time.
 List files you never want uploaded in a `.heypcbignore` next to the
@@ -472,27 +470,31 @@ npx @heypcb/mcp status      who this computer is signed in as
   Code"). With a personal key, the history names neither.
 
 If a connection drops after an edit starts, the edit may still complete.
-The server returns `write_outcome_unknown` with `inspectWith`, naming the
-read to make before sending another edit. It never automatically repeats
-that write. A read can be retried safely; a running operation is collected
-using its existing turn, job or handle.
+The server then returns `write_outcome_unknown` with `inspectWith`, which
+names the read to make before sending another edit. It never repeats that
+write by itself. Reads are safe to retry. An operation that is still
+running is picked up with its existing turn, job or handle, not started
+again.
 
 ## Billing
 
 Tools cost what the same work costs on heypcb.ai, from the same account and
-wallet. `estimate` prices an operation before it runs; `whoami` shows the
-balance — and, from the local server, what this session has spent. The
-local tools are free.
+wallet. `estimate` prices an operation before it runs. `whoami` shows the
+balance and, from the local server, what this session has spent. The local
+tools are free.
 
-A session `--max-spend` or per-call `_meta.heypcb.maxCost` is a spending
-constraint. The current server does not advertise enforcement of these
-metadata caps, so potentially charged calls are refused before dispatch
-when any cap is supplied (including zero). Verified free reads and local
-tools remain usable. Without a cap, pre-existing remote behavior is
-unchanged. A client-generated key does not itself prove server billing
-idempotency; a lost write reply still requires readback, never blind replay.
-Session charge totals are shown only when the server supplied charge data;
-missing billing metadata is unmeasured, not a measured zero.
+You can set a spending cap: `--max-spend` for the whole session, or
+`_meta.heypcb.maxCost` on one call. HeyPCB's server cannot enforce these
+caps yet, so while any cap is set (even zero), the local server refuses
+every call that might be charged and sends nothing. Free reads such as
+`whoami`, `estimate` and `get_board` still work, and so do the local tools.
+Without a cap, nothing changes.
+
+The local server sends a key with each call, but that key does not stop
+HeyPCB from charging twice. If a write's reply is lost, read the board back
+before you send the write again; never just resend it. The session's
+spending total counts only charges the server reported. If the server sent
+no billing data, the total says it was not measured; it does not show zero.
 
 ## Troubleshooting
 
