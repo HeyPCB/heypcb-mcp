@@ -27,7 +27,7 @@ import { collectBoard, locateUpload, type BoardFormat } from "./board-files.ts";
 import { collectKicadArchive } from "./kicad-archive.ts";
 import { collectProject, locateProject, MAX_PROJECT_BYTES, type Collection } from "./kicad-files.ts";
 import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
-import { freeName, resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
+import { resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
 import { FileApi, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
 import { buildZip } from "./zip.ts";
 
@@ -547,9 +547,8 @@ export function saveExport(ctx: LocalContext, args: Record<string, unknown>, sig
     }
     if (!res.ok) return refusalResult(await responseRefusal(res, `the ${kind} export`));
     let name = safeFileName(dispositionName(res.headers.get("content-disposition")), `${id}-${kind}${EXPORT_EXT[kind]}`);
-    if (args.overwrite !== true) name = await freeName(dir, name);
-    const saved = await writeAtomic(dir, name, chunksOf(res.body));
-    return okResult({ path: saved.path, bytes: saved.bytes, kind, project: id, contentType: res.headers.get("content-type") });
+    const saved = await writeAtomic(dir, name, chunksOf(res.body), args.overwrite === true);
+    return okResult({ ...saved, kind, project: id, contentType: res.headers.get("content-type") });
   });
 }
 
@@ -600,7 +599,6 @@ export function exportLocal(ctx: LocalContext, args: Record<string, unknown>, si
     const made = await runExport(kind, p, signal);
     try {
       let name = LOCAL_EXPORT_NAME[kind](p.stem);
-      if (args.overwrite !== true) name = await freeName(dir, name);
       let chunks: AsyncIterable<Uint8Array>;
       if (kind === "gerbers") {
         const entries = await Promise.all(made.files.map(async (f) => ({ path: f, data: await fsp.readFile(path.join(made.dir, f)) })));
@@ -614,8 +612,8 @@ export function exportLocal(ctx: LocalContext, args: Record<string, unknown>, si
           yield data;
         })();
       }
-      const saved = await writeAtomic(dir, name, chunks);
-      return okResult({ path: saved.path, bytes: saved.bytes, kind, kicad: made.kicad, ...(kind === "gerbers" ? { files: made.files } : {}) });
+      const saved = await writeAtomic(dir, name, chunks, args.overwrite === true);
+      return okResult({ ...saved, kind, kicad: made.kicad, ...(kind === "gerbers" ? { files: made.files } : {}) });
     } finally {
       await fsp.rm(made.dir, { recursive: true, force: true });
     }

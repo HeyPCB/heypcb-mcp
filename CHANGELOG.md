@@ -5,6 +5,15 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## Unreleased
+
+### This package
+
+- **Concurrent exports keep both files.** With overwrite disabled,
+  `save_export` and `export_local` atomically claim available names, retrying
+  collisions with numbered suffixes. A failure to remove the temporary link
+  after publication returns the saved path with a cleanup warning.
+
 ## 0.1.11
 
 ### This package

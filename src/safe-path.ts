@@ -177,13 +177,16 @@ export async function freeName(dir: string, name: string): Promise<string> {
 
 /**
  * Write a stream to `dir/name` atomically. Returns the final path and size.
- * The temp file is removed on any failure.
+ * With overwrite false, exclusively publish under the first unused numbered
+ * name. A cleanup failure after publication returns success with a warning:
+ * the completed destination already exists and must not be reported as lost.
  */
-export async function writeAtomic(dir: string, name: string, chunks: AsyncIterable<Uint8Array>): Promise<{ path: string; bytes: number }> {
-  const finalPath = path.join(dir, name);
+export async function writeAtomic(dir: string, name: string, chunks: AsyncIterable<Uint8Array>, overwrite = true): Promise<{ path: string; bytes: number; cleanupWarning?: string }> {
+  let finalPath = path.join(dir, name);
+  let cleanupWarning: string | undefined;
   try {
     const st = await fsp.lstat(finalPath);
-    if (st.isDirectory()) throw new RefusalError(refusal("not_a_folder", `${finalPath} is a folder.`, "Pass another folder as `dir`, or remove that folder."));
+    if (overwrite && st.isDirectory()) throw new RefusalError(refusal("not_a_folder", `${finalPath} is a folder.`, "Pass another folder as `dir`, or remove that folder."));
   } catch (err) {
     if (err instanceof RefusalError) throw err;
   }
@@ -197,13 +200,39 @@ export async function writeAtomic(dir: string, name: string, chunks: AsyncIterab
     }
     await fh.sync();
     await fh.close();
-    await fsp.rename(tmp, finalPath);
+    if (overwrite) await fsp.rename(tmp, finalPath);
+    else {
+      const ext = path.extname(name);
+      const base = name.slice(0, name.length - ext.length);
+      let published = false;
+      for (let i = 1; i < 1000; i++) {
+        finalPath = path.join(dir, i === 1 ? name : `${base}-${i}${ext}`);
+        try {
+          // Publish the complete file only if this name is still unused.
+          await fsp.link(tmp, finalPath);
+          published = true;
+          break;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+            throw new RefusalError(refusal("export_publish_failed", `Could not publish the export without replacing an existing file (${(err as NodeJS.ErrnoException).code ?? "filesystem error"}).`, "Choose a writable destination on a filesystem supporting hard links, then retry. Existing exports were kept."));
+          }
+        }
+      }
+      if (!published) {
+        throw new RefusalError(refusal("too_many_copies", `${dir} already holds 999 copies of ${name}.`, "Pass overwrite: true, or another folder as dir."));
+      }
+      try {
+        await fsp.rm(tmp);
+      } catch {
+        cleanupWarning = `The export was saved successfully, but its temporary hard link could not be removed: ${tmp}`;
+      }
+    }
   } catch (err) {
     await fh.close().catch(() => {});
     await fsp.rm(tmp, { force: true });
     throw err;
   }
-  return { path: finalPath, bytes };
+  return { path: finalPath, bytes, ...(cleanupWarning ? { cleanupWarning } : {}) };
 }
 
 /**

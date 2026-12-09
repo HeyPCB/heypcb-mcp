@@ -7,6 +7,8 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { Auth } from "../src/auth.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { dispositionName, projectId, saveExport } from "../src/local-tools.ts";
@@ -16,6 +18,90 @@ import { startFakeHeypcb } from "./fake-heypcb.ts";
 import { configFor, TEST_KEY, tmpDir } from "./helpers.ts";
 
 const closers: Array<() => Promise<void>> = [];
+const body = async function* () { yield Buffer.from("new export"); };
+
+test("an occupied directory name receives a numbered export", async () => {
+  const dir = tmpDir();
+  await fsp.mkdir(path.join(dir, "board.zip"));
+  const saved = await writeAtomic(dir, "board.zip", body(), false);
+  assert.equal(path.basename(saved.path), "board-2.zip");
+  assert.equal(await fsp.readFile(saved.path, "utf8"), "new export");
+  assert.ok((await fsp.stat(path.join(dir, "board.zip"))).isDirectory());
+});
+
+test("failed exclusive publication preserves existing exports and removes temporary files", async (t) => {
+  const dir = tmpDir();
+  await fsp.writeFile(path.join(dir, "board.zip"), "existing");
+  t.mock.method(fsp, "link", async () => { throw Object.assign(new Error("unsupported"), { code: "ENOTSUP" }); });
+  await refusedWith(writeAtomic(dir, "board.zip", body(), false), "export_publish_failed");
+  assert.equal(await fsp.readFile(path.join(dir, "board.zip"), "utf8"), "existing");
+  assert.deepEqual(await fsp.readdir(dir), ["board.zip"]);
+});
+
+test("exhausted filename candidates refuse without leaving a temporary export", async (t) => {
+  const dir = tmpDir();
+  let attempts = 0;
+  t.mock.method(fsp, "link", async () => { attempts++; throw Object.assign(new Error("exists"), { code: "EEXIST" }); });
+  await refusedWith(writeAtomic(dir, "board.zip", body(), false), "too_many_copies");
+  assert.equal(attempts, 999);
+  assert.deepEqual(await fsp.readdir(dir), []);
+});
+
+test("cleanup failure reports successful publication with a warning", async (t) => {
+  const dir = tmpDir();
+  const mock = t.mock.method(fsp, "rm", async () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
+  const saved = await writeAtomic(dir, "board.zip", body(), false);
+  mock.mock.restore();
+  assert.equal(await fsp.readFile(saved.path, "utf8"), "new export");
+  assert.match(saved.cleanupWarning!, /saved successfully/);
+  const temporary = (await fsp.readdir(dir)).filter((name) => name.endsWith(".part"));
+  assert.equal(temporary.length, 1);
+  await fsp.rm(path.join(dir, temporary[0]));
+});
+
+test("independent processes preserve exports targeting the same filename", async () => {
+  const dir = tmpDir();
+  const moduleUrl = new URL("../src/safe-path.js", import.meta.url).href;
+  const script = `import { writeAtomic } from ${JSON.stringify(moduleUrl)}; const result = await writeAtomic(process.argv[1], "board.zip", (async function*(){ yield Buffer.from(process.argv[2]); })(), false); console.log(JSON.stringify(result));`;
+  const run = promisify(execFile);
+  const results = await Promise.all(["first", "second"].map((text) => run(process.execPath, ["--input-type=module", "--eval", script, dir, text])));
+  const paths = results.map((result) => JSON.parse(result.stdout).path as string);
+  assert.equal(new Set(paths).size, 2);
+  assert.deepEqual((await Promise.all(paths.map((file) => fsp.readFile(file, "utf8")))).sort(), ["first", "second"]);
+  assert.deepEqual((await fsp.readdir(dir)).sort(), ["board-2.zip", "board.zip"]);
+});
+
+test("concurrent save_export calls return separate complete downloads", async () => {
+  const { ctx, home } = await exportFake({ status: 200, headers: {
+    "content-type": "application/zip",
+    "content-disposition": 'attachment; filename="board.zip"',
+  }, body: Buffer.from("downloaded export") });
+  const results = await Promise.all([1, 2].map(() => saveExport(ctx, {
+    project: "prj_1", kind: "kicad", dir: path.join(home, "downloads"),
+  })));
+  for (const result of results) assert.equal(result.isError, undefined, JSON.stringify(result.structuredContent));
+  const paths = results.map((result) => (result.structuredContent as { path: string }).path);
+  assert.equal(new Set(paths).size, 2);
+  for (const file of paths) assert.equal(await fsp.readFile(file, "utf8"), "downloaded export");
+});
+test("concurrent export publication preserves both completed files", async () => {
+  const dir = tmpDir();
+  let arrived = 0;
+  let release!: () => void;
+  const ready = new Promise<void>((resolve) => { release = resolve; });
+  async function* content(text: string) {
+    if (++arrived === 2) release();
+    await ready;
+    yield Buffer.from(text);
+  }
+  const saved = await Promise.all([
+    writeAtomic(dir, "board.zip", content("first"), false),
+    writeAtomic(dir, "board.zip", content("second"), false),
+  ]);
+  assert.deepEqual(saved.map((s) => path.basename(s.path)).sort(), ["board-2.zip", "board.zip"]);
+  assert.deepEqual((await Promise.all(saved.map((s) => fsp.readFile(s.path, "utf8")))).sort(), ["first", "second"]);
+  assert.deepEqual((await fsp.readdir(dir)).sort(), ["board-2.zip", "board.zip"]);
+});
 after(async () => {
   for (const c of closers) await c();
 });
