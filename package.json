@@ -50,7 +50,16 @@
     "@types/node": "22.20.5",
     "esbuild": "0.28.2",
     "typescript": "5.9.3",
-    "zod": "4.6.5"
+    "zod": "4.6.7"
   },
-  "packageManager": "pnpm@9.15.9"
+  "packageManager": "pnpm@9.15.9",
+  "pnpm": {
+    "overrides": {
+      "@hono/node-server": "2.1.11",
+      "body-parser": "2.4.0",
+      "cross-spawn": "7.1.2",
+      "hono": "4.13.26",
+      "qs": "6.17.2"
+    }
+  }
 }

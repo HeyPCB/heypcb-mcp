@@ -390,7 +390,11 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
       }
       json(res, 404, { ok: false, code: "not_found", error: "nothing here", fix: "", retryable: false });
     } catch (err) {
-      if (!res.headersSent) json(res, 500, { ok: false, code: "fake_error", error: String(err), fix: "", retryable: true });
+      // Fixed message only. The catch binding is the exception itself, and
+      // writing it into the body (String(err) included its text) sends that
+      // detail to the caller. The test run still sees it on stderr.
+      console.error("[fake-heypcb]", err);
+      if (!res.headersSent) json(res, 500, { ok: false, code: "fake_error", error: "The fake HeyPCB host failed.", fix: "", retryable: true });
     }
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
