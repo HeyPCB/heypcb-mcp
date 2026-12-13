@@ -11,7 +11,7 @@ import http from "node:http";
 import { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, McpError, type Prompt, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createHash, webcrypto } from "node:crypto";
 import { readZip } from "./helpers.ts";
 
@@ -76,6 +76,12 @@ export const DESIGN_TOOLS: Tool[] = [
 /** Everything the fake's MCP server lists. */
 export const FAKE_TOOLS: Tool[] = [...REMOTE_TOOLS, ...DESIGN_TOOLS];
 
+/** The prompts the fake remote offers (unless `noPrompts`). */
+export const FAKE_PROMPTS: Prompt[] = [
+  { name: "design_board", title: "Design a board", description: "Design a board from a brief.", arguments: [{ name: "brief", description: "What the board does.", required: true }] },
+  { name: "review_board", description: "Review a board.", arguments: [{ name: "project", required: true }] },
+];
+
 export const REFUSAL = { ok: false, code: "wallet_empty", error: "Your HeyPCB balance is used up.", fix: "Add credit in Settings → Plan & billing, then call build_board again.", retryable: false };
 
 export type Recorded = { method: string; path: string; headers: http.IncomingHttpHeaders; body: Buffer; sync?: { baseRevision: string; files: Array<{ path: string }>; delete: string[] } };
@@ -108,6 +114,8 @@ export type FakeOptions = {
   omitRevision?: boolean;
   /** Part assets only in KiCad 9's format, whatever format is asked for. */
   newFormatOnly?: boolean;
+  /** Offer no prompts capability (an older remote server). */
+  noPrompts?: boolean;
   /** Called while a design tool runs, before it answers (to act "during the call"). */
   duringCall?: (tool: string) => Promise<void> | void;
 };
@@ -177,8 +185,18 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
     json(res, 401, { ok: false, code: "token_expired", error: "This access token has expired.", fix: "Refresh it.", retryable: false }, { "www-authenticate": 'Bearer error="invalid_token"' });
 
   function mcpServer(): Server {
-    const s = new Server({ name: "fake-heypcb", version: "0.0.0" }, { capabilities: { tools: {} }, instructions: "Fake HeyPCB remote: use echo." });
+    const s = new Server({ name: "fake-heypcb", version: "0.0.0" }, { capabilities: opts.noPrompts ? { tools: {} } : { tools: {}, prompts: {} }, instructions: "Fake HeyPCB remote: use echo." });
     s.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: FAKE_TOOLS }));
+    if (!opts.noPrompts) {
+      s.setRequestHandler(ListPromptsRequestSchema, async () => ({ prompts: FAKE_PROMPTS }));
+      s.setRequestHandler(GetPromptRequestSchema, async (req) => {
+        const p = FAKE_PROMPTS.find((x) => x.name === req.params.name);
+        if (!p) throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${req.params.name}`);
+        const args = req.params.arguments ?? {};
+        for (const a of p.arguments ?? []) if (a.required && !args[a.name]) throw new McpError(ErrorCode.InvalidParams, `${a.name} is required`);
+        return { description: p.description, messages: [{ role: "user", content: { type: "text", text: `${p.name}: ${JSON.stringify(args)}` } }] };
+      });
+    }
     s.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
       const args = (req.params.arguments ?? {}) as Record<string, unknown>;
       const name = req.params.name;

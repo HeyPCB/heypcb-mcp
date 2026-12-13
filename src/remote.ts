@@ -18,6 +18,8 @@ import {
   McpError,
   ToolListChangedNotificationSchema,
   type CallToolResult,
+  type GetPromptResult,
+  type ListPromptsResult,
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Auth } from "./auth.ts";
@@ -197,6 +199,48 @@ export class Remote {
 
   async close(): Promise<void> {
     await this.reset();
+  }
+
+  /**
+   * The remote server's prompts (prompts/list), passed on as it sent them.
+   * None while it cannot be asked (not signed in, unreachable) or when it
+   * offers no prompts; the remote server's own JSON-RPC error is passed through.
+   */
+  async listPrompts(cursor: string | undefined, signal?: AbortSignal): Promise<ListPromptsResult> {
+    if (!(await this.tryConnect()) || !this.client) return { prompts: [] };
+    const client = this.client;
+    if (!client.getServerCapabilities()?.prompts) return { prompts: [] };
+    try {
+      return await client.listPrompts(cursor !== undefined ? { cursor } : undefined, { signal, timeout: CONNECT_TIMEOUT_MS });
+    } catch (err) {
+      if (signal?.aborted || (err instanceof McpError && err.code !== ErrorCode.ConnectionClosed && err.code !== ErrorCode.RequestTimeout)) throw err;
+      if (!(err instanceof StreamableHTTPError && typeof err.code === "number" && err.code >= 400 && err.code < 500)) await this.reset();
+      return { prompts: [] };
+    }
+  }
+
+  /**
+   * Forward one prompts/get. Returns the remote result untouched and passes
+   * its JSON-RPC error through; a failure to reach it is an error that says
+   * what to do (a prompt has no refusal result to carry one).
+   */
+  async getPrompt(name: string, args: Record<string, string> | undefined, signal?: AbortSignal): Promise<GetPromptResult> {
+    let client: Client;
+    try {
+      client = await this.connect();
+    } catch (err) {
+      const r = this.translate(err);
+      throw new McpError(ErrorCode.InternalError, `${r.error} ${r.fix}`);
+    }
+    if (!client.getServerCapabilities()?.prompts) throw new McpError(ErrorCode.InvalidParams, `HeyPCB's server offers no prompts, so there is no prompt named ${name}.`);
+    try {
+      return await client.getPrompt({ name, ...(args !== undefined ? { arguments: args } : {}) }, { signal, timeout: this.config.callTimeoutMs });
+    } catch (err) {
+      if (signal?.aborted || (err instanceof McpError && err.code !== ErrorCode.ConnectionClosed && err.code !== ErrorCode.RequestTimeout)) throw err;
+      if (!(err instanceof StreamableHTTPError && typeof err.code === "number" && err.code >= 400 && err.code < 500)) await this.reset();
+      const r = this.translate(err);
+      throw new McpError(ErrorCode.InternalError, `${r.error} ${r.fix}`);
+    }
   }
 
   /**

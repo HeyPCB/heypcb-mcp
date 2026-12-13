@@ -15,7 +15,7 @@ import { startServer, type Running } from "../src/server.ts";
 import { agentHeader } from "../src/remote.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
 import { OFFLINE_CATALOG } from "../src/catalog.ts";
-import { FAKE_TOOLS, REFUSAL, startFakeHeypcb, type Fake, type FakeOptions } from "./fake-heypcb.ts";
+import { FAKE_PROMPTS, FAKE_TOOLS, REFUSAL, startFakeHeypcb, type Fake, type FakeOptions } from "./fake-heypcb.ts";
 import { configFor, TEST_KEY, tmpDir, until } from "./helpers.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -352,4 +352,45 @@ test("a bad HEYPCB_MCP_URL is refused by name on every tool", async () => {
   });
   const res = await client.callTool({ name: "whoami", arguments: {} });
   assert.equal((res.structuredContent as { code: string }).code, "bad_config");
+});
+
+test("lists the remote server's prompts 1:1 and gets one with its arguments, untouched", async () => {
+  const { client, fake } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) });
+  assert.ok(client.getServerCapabilities()?.prompts, "the local server offers prompts");
+  const { prompts } = await client.listPrompts();
+  assert.deepEqual(prompts, FAKE_PROMPTS);
+  const got = await client.getPrompt({ name: "design_board", arguments: { brief: "a USB-C LED strip" } });
+  assert.equal(got.description, "Design a board from a brief.");
+  assert.deepEqual(got.messages, [{ role: "user", content: { type: "text", text: 'design_board: {"brief":"a USB-C LED strip"}' } }]);
+  for (const r of fake.requests.filter((x) => x.path === "/mcp" && x.method === "POST")) assert.equal(r.headers.authorization, `Bearer ${TEST_KEY}`);
+});
+
+test("passes the remote server's prompt error through as the same error", async () => {
+  const { client } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) });
+  const cases: Array<[{ name: string; arguments?: Record<string, string> }, RegExp]> = [[{ name: "nope" }, /Unknown prompt: nope/], [{ name: "design_board", arguments: {} }, /brief is required/]];
+  for (const [req, msg] of cases) {
+    await assert.rejects(client.getPrompt(req), (err: unknown) => {
+      assert.ok(err instanceof McpError);
+      assert.equal(err.code, ErrorCode.InvalidParams);
+      assert.match(err.message, msg);
+      return true;
+    });
+  }
+});
+
+test("a remote server with no prompts: an empty list, and a get says there are none", async () => {
+  const { client } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]), noPrompts: true });
+  assert.deepEqual((await client.listPrompts()).prompts, []);
+  await assert.rejects(client.getPrompt({ name: "design_board", arguments: { brief: "x" } }), /offers no prompts/);
+});
+
+test("without credentials: no prompts listed, a get says how to sign in, and nothing is sent", async () => {
+  const { client, fake } = await setup({}, {});
+  assert.deepEqual((await client.listPrompts()).prompts, []);
+  await assert.rejects(client.getPrompt({ name: "design_board", arguments: { brief: "x" } }), (err: unknown) => {
+    assert.ok(err instanceof McpError);
+    assert.match(err.message, /npx @heypcb\/mcp login/);
+    return true;
+  });
+  assert.equal(fake.requests.filter((r) => r.path === "/mcp").length, 0, "nothing was sent without a credential");
 });

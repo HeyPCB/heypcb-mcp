@@ -18,7 +18,7 @@
  */
 import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { Auth } from "./auth.ts";
 import { heypcbMeta, Spend } from "./billing.ts";
@@ -135,7 +135,7 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   }
 
   const instructions = [remote?.instructions, LOCAL_NOTE].filter(Boolean).join("\n\n");
-  const server = new Server({ name: "heypcb", version: VERSION }, { capabilities: { tools: { listChanged: true } }, instructions });
+  const server = new Server({ name: "heypcb", version: VERSION }, { capabilities: { tools: { listChanged: true }, prompts: {} }, instructions });
 
   let initialized = false;
   let advertised = "";
@@ -165,6 +165,20 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     const tools = toolList();
     advertised = JSON.stringify(tools);
     return { tools };
+  });
+
+  // The remote server's prompts (design_board, review_board, find_part…), passed on 1:1.
+  server.setRequestHandler(ListPromptsRequestSchema, async (req, extra) => {
+    if (!remote) return { prompts: [] };
+    return remote.listPrompts(req.params?.cursor, extra.signal);
+  });
+
+  server.setRequestHandler(GetPromptRequestSchema, async (req, extra) => {
+    if (!remote) {
+      const r = opts.configRefusal;
+      throw new McpError(ErrorCode.InternalError, r ? `${r.error} ${r.fix}` : "HeyPCB is not configured.");
+    }
+    return remote.getPrompt(req.params.name, req.params.arguments, extra.signal);
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {

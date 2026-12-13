@@ -5,6 +5,42 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.14
+
+### This package
+
+- **Prompts are passed on.** HeyPCB's remote server now offers prompts
+  (`design_board`, `review_board`, `find_part`). The local server offers
+  the prompts capability and passes `prompts/list` and `prompts/get` to the
+  remote server unchanged, so an agent using `npx @heypcb/mcp` sees them too.
+  Not signed in, or a remote server with no prompts: the list is empty, and a
+  get says why.
+- **The README and the offline tool list say what the data reads cost.**
+  They said nothing, which read as free. Each priced tool now states its
+  price: 1¢ for `search_parts`, `get_part`, `list_blocks`,
+  `read_datasheet`, `read_page`, `search_circuit_world`, `search_library`
+  and `get_library_item`; 2¢ for `check_stock` and `web_search`; 5¢ for
+  `find_datasheet`; 10¢ for `clone_circuit_world_board`. The same read
+  again that UTC day, a refusal or a read that found nothing costs nothing.
+- **`search_library` and `get_library_item` are in the offline tool list
+  and the README.** They search and read KiCad's footprints and symbols, the
+  HeyPCB library and HeyPCB Verified.
+
+### HeyPCB's tools (remote, since 0.1.11)
+
+- New: `search_library`, `get_library_item`.
+- The data reads above are priced per use.
+
+## 0.1.13
+
+Tagged, never published to npm (the publish step failed). Code-quality fixes
+from a full review; its changes ship in 0.1.14.
+
+## 0.1.12
+
+Tagged, never published to npm (the publish step failed). Dependabot and
+CodeQL security alerts closed; its changes ship in 0.1.14.
+
 ## 0.1.11
 
 ### This package

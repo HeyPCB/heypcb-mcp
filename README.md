@@ -94,8 +94,23 @@ Seven tools run paid engine work, at what the same work costs on heypcb.ai:
 `build_board`, `ask_inky`, `answer_decision`, `check_board`, `route_board`,
 `place_parts` and `preview_placement` (`estimate` prices them first).
 `run_board_script` is billed by engine seconds, and `easyeda_step` and
-`altium_step` are billed like an Inky turn. Every other tool says it is free
-in its own description; the design and layout tools are rate-limited.
+`altium_step` are billed like an Inky turn.
+
+The data reads are priced per use, from the same balance:
+
+| Price | Tools |
+|---|---|
+| 1¢ | `search_parts` (a search), `get_part` (a part), `list_blocks` (a read), `read_datasheet` (a datasheet), `read_page` (a page), `search_circuit_world` (a search), `search_library` (a search), `get_library_item` (a read) |
+| 2¢ | `check_stock` (a stock check), `web_search` (a search) |
+| 5¢ | `find_datasheet` (a search) |
+| 10¢ | `clone_circuit_world_board` (a copy) |
+
+The same read again that UTC day, a refusal, a limit or a read that found
+nothing costs nothing. Opening a Circuit World picture link costs 1¢, and a
+3D model file 5¢. Each tool states its price in its own description, and
+`GET https://api.heypcb.ai/v1/prices` lists every price. Every other tool
+says it is free in its own description; the design and layout tools are
+rate-limited.
 
 <details>
 <summary><b>Let HeyPCB design it</b></summary>
@@ -128,8 +143,10 @@ in its own description; the design and layout tools are rate-limited.
 
 | Tool | What it does |
 |---|---|
-| `search_parts` | Find real, orderable parts: LCSC stock and price, verified footprints, KiCad symbols. |
-| `get_part` | A part's pins and facts: an LCSC part card, a KiCad symbol's pins, or a part on the board. |
+| `search_parts` | Find real, orderable parts: LCSC stock and price, verified footprints, KiCad symbols. Costs 1¢ a search. |
+| `get_part` | A part's pins and facts: an LCSC part card, a KiCad symbol's pins, or a part on the board. Costs 1¢ a part (a part on your own board is free). |
+| `search_library` | Searches KiCad's footprints and symbols, the HeyPCB library and HeyPCB Verified by package, name or part number. Costs 1¢ a search. |
+| `get_library_item` | Reads one footprint, symbol or part as KiCad text plus its land (pads in mm) or its pin table, with its licence. Costs 1¢ a read. |
 | `add_parts` | Add parts to the board's design; the board places them. |
 | `remove_parts` | Delete parts from the design and the board. |
 | `set_part_value` | Change one part's value in place. |
@@ -137,7 +154,7 @@ in its own description; the design and layout tools are rate-limited.
 | `source_parts` | Give every unsourced part an orderable LCSC part. |
 | `connect` | Connect pins (REF.PIN) into named nets. |
 | `disconnect` | Remove pins from every net they are on. |
-| `list_blocks` | HeyPCB's proven circuit blocks (USB-C power, regulators, MCU modules…). |
+| `list_blocks` | HeyPCB's proven circuit blocks (USB-C power, regulators, MCU modules…). Costs 1¢ a read. |
 | `add_block` | Add a proven circuit block to the design. |
 | `set_net_class` | Set a net class: width, clearance, current, impedance, differential pairs. |
 | `rename_net` | Rename a net. |
@@ -201,10 +218,10 @@ in its own description; the design and layout tools are rate-limited.
 | Tool | What it does |
 |---|---|
 | `import_project` | Imports a board file from this computer as a new HeyPCB project, with its parts, nets, tracks and vias. |
-| `check_stock` | Says whether this board can be built N times: stock, order quantity, price and alternates for each BOM line. |
+| `check_stock` | Says whether this board can be built N times: stock, order quantity, price and alternates for each BOM line. Costs 2¢ a stock check. |
 | `production_pack` | Builds everything needed to make this board N times as one zip, and says what is in it. |
-| `search_circuit_world` | Finds published Circuit World boards that match what the user wants. |
-| `clone_circuit_world_board` | Copies a published Circuit World board into the user's account as a new project. |
+| `search_circuit_world` | Finds published Circuit World boards that match what the user wants. Costs 1¢ a search. |
+| `clone_circuit_world_board` | Copies a published Circuit World board into the user's account as a new project. Costs 10¢ a copy. |
 
 </details>
 
@@ -257,10 +274,10 @@ in its own description; the design and layout tools are rate-limited.
 
 | Tool | What it does |
 |---|---|
-| `find_datasheet` | Finds a part's datasheet PDF on the web and returns the text of its first pages. |
-| `read_datasheet` | Reads the text of a datasheet PDF at a public web address. |
-| `web_search` | Searches the web and reads the first results, for an agent whose editor holds no HeyPCB board. |
-| `read_page` | Reads one public web page as text. |
+| `find_datasheet` | Finds a part's datasheet PDF on the web and returns the text of its first pages. Costs 5¢ a search. |
+| `read_datasheet` | Reads the text of a datasheet PDF at a public web address. Costs 1¢ a datasheet. |
+| `web_search` | Searches the web and reads the first results, for an agent whose editor holds no HeyPCB board. Costs 2¢ a search. |
+| `read_page` | Reads one public web page as text. Costs 1¢ a page. |
 | `easyeda_step` | One step of Inky designing inside the user's EasyEDA Pro project, for the HeyPCB for EasyEDA helper. |
 | `altium_step` | One step of Inky working inside the Altium Designer session on the user's PC, for HeyPCB for Altium. |
 | `altium_models` | The models this account may name in altium_step, for HeyPCB for Altium's model picker. |
@@ -555,8 +572,10 @@ again.
 
 Tools cost what the same work costs on heypcb.ai, from the same account and
 wallet. `estimate` prices an operation before it runs. `whoami` shows the
-balance and, from the local server, what this session has spent. The local
-tools are free.
+balance and, from the local server, what this session has spent. The data
+reads (parts, stock, datasheets, the web, Circuit World and the libraries)
+cost 1¢ to 10¢ each, as [Tools](#tools) lists; a trial's free usage pays
+for them first. The local tools are free.
 
 You can set a spending cap: `--max-spend` for the whole session, or
 `_meta.heypcb.maxCost` on one call. HeyPCB's server cannot enforce these
