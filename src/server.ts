@@ -171,7 +171,7 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     const { name } = req.params;
     const args = req.params.arguments as Record<string, unknown> | undefined;
     if (!config || !auth || !remote || !workspaces || !api) return refusalResult(opts.configRefusal!);
-    if (LOCAL_TOOL_NAMES.has(name) || name === "install_parts") return callLocalTool({ config, auth, workspaces, home: opts.home, cwd: opts.cwd }, name, args, extra.signal);
+    if (LOCAL_TOOL_NAMES.has(name)) return callLocalTool({ config, auth, workspaces, home: opts.home, cwd: opts.cwd }, name, args, extra.signal);
     const token = req.params._meta?.progressToken;
     const relay = (p: Progress) => {
       if (token === undefined) return;

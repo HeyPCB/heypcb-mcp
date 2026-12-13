@@ -113,7 +113,7 @@ export async function fetchAssets(ctx: ApiContext, id: string, formats: { sch: n
     if (err instanceof RefusalError || signal?.aborted) throw err;
     throw new RefusalError(networkRefusal(err, `part ${id}'s files`));
   }
-  if (!res.ok) throw new RefusalError(await responseRefusal(res, `part ${id}'s files`));
+  if (!res.ok) throw new RefusalError(await responseRefusal(res, `part ${id}'s files`, { idempotent: true }));
   const b = (await res.json().catch(() => null)) as {
     symbol?: { name?: unknown; text?: unknown };
     footprint?: { name?: unknown; text?: unknown } | null;
@@ -183,6 +183,17 @@ async function readText(p: string): Promise<string | null> {
   return fsp.readFile(p, "utf8").catch(() => null);
 }
 
+/** Read `root/rel`, refusing a path or a symlink that leaves the project. Missing is null. */
+async function readProjectFile(root: string, rel: string): Promise<Buffer | null> {
+  const p = await pathInside(root, rel);
+  try {
+    return await fsp.readFile(p);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 /** The library's `(version N)` raised to at least `v`, in place. */
 function atLeastVersion(text: string, v: number): string {
   const root = parseSpans(text);
@@ -246,14 +257,15 @@ export async function installParts(ctx: ApiContext, root: string, parts: string[
   for (const a of assets) {
     if (a.model) {
       const rel = `${MODEL_DIR}/${a.model.name}`;
-      const cur = await fsp.readFile(path.join(root, MODEL_DIR, a.model.name)).catch(() => null);
+      const cur = await readProjectFile(root, rel);
       if (!cur || !cur.equals(a.model.data)) await write(rel, a.model.data);
       out.models.push(a.model.name);
     }
     if (a.footprint) {
       const text = localFootprint(a.id, a.footprint, a.model?.name ?? null);
       const rel = `${FP_DIR}/${a.footprint.name}.kicad_mod`;
-      const cur = await readText(path.join(root, FP_DIR, `${a.footprint.name}.kicad_mod`));
+      const curBytes = await readProjectFile(root, rel);
+      const cur = curBytes ? curBytes.toString("utf8") : null;
       if (cur === text) out.footprints.unchanged.push(a.footprint.name);
       else {
         await write(rel, text);
@@ -263,9 +275,9 @@ export async function installParts(ctx: ApiContext, root: string, parts: string[
   }
 
   // Symbols, merged into one library.
-  const symFile = path.join(root, SYM_FILE);
   const version = Math.max(MIN_SYM_VERSION, ...assets.map((a) => a.symbolVersion ?? 0));
-  let lib = (await readText(symFile)) ?? `(kicad_symbol_lib\n  (version ${version})\n  (generator "heypcb")\n  (generator_version "1.0")\n)\n`;
+  const symBytes = await readProjectFile(root, SYM_FILE);
+  let lib = (symBytes ? symBytes.toString("utf8") : null) ?? `(kicad_symbol_lib\n  (version ${version})\n  (generator "heypcb")\n  (generator_version "1.0")\n)\n`;
   const before = lib;
   try {
     lib = atLeastVersion(lib, version);
@@ -282,7 +294,8 @@ export async function installParts(ctx: ApiContext, root: string, parts: string[
     ["sym-lib-table", "sym_lib_table", `\${KIPRJMOD}/${SYM_FILE}`, "HeyPCB parts (symbols)"],
     ["fp-lib-table", "fp_lib_table", `\${KIPRJMOD}/${FP_DIR}`, "HeyPCB parts (footprints)"],
   ] as const) {
-    const cur = await readText(path.join(root, file));
+    const curBytes = await readProjectFile(root, file);
+    const cur = curBytes ? curBytes.toString("utf8") : null;
     let r: ReturnType<typeof ensureTableLib>;
     try {
       r = ensureTableLib(cur, table, { name: LIB, uri, descr });

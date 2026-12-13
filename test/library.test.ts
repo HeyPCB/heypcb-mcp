@@ -11,6 +11,7 @@ import { Auth } from "../src/auth.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { ignoreMatcher } from "../src/kicad-files.ts";
 import { installParts } from "../src/library.ts";
+import { RefusalError } from "../src/refusal.ts";
 import { ensureTableLib, fileVersion, mergeSymbols, parseSpans, tableLibs } from "../src/sexpr.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
 import { configFor, TEST_KEY, tmpDir } from "./helpers.ts";
@@ -147,6 +148,23 @@ test("parts come in the project's own KiCad format, and a part only available ne
   assert.doesNotMatch(await fsp.readFile(path.join(newer.root, "heypcb.kicad_sym"), "utf8"), /RP2040/);
 });
 
+
+test("install_parts does not read a 3D model through a symlink", async () => {
+  const { ctx: c, root } = await ctx();
+  const outside = path.join(path.dirname(root), "secret-model");
+  await fsp.mkdir(outside, { recursive: true });
+  const secret = path.join(outside, "secret.step");
+  await fsp.writeFile(secret, "ISO-10303-21; fake step");
+  await fsp.mkdir(path.join(root, "heypcb.3dshapes"));
+  await fsp.symlink(secret, path.join(root, "heypcb.3dshapes", "QFN-56_7x7mm.step"));
+  await assert.rejects(installParts(c, root, ["C2040"]), (e: unknown) => {
+    assert.ok(e instanceof RefusalError);
+    assert.equal(e.refusal.code, "symlink_escape");
+    return true;
+  });
+  assert.equal(await fsp.readFile(secret, "utf8"), "ISO-10303-21; fake step");
+  await assert.rejects(fsp.stat(path.join(root, "heypcb.kicad_sym")));
+});
 
 test("library namespace collisions and malformed tables refuse before any asset write", async () => {
   for (const table of [

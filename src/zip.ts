@@ -26,9 +26,17 @@ const DOS_TIME = 0; // 00:00:00
 const DOS_DATE = (0 << 9) | (1 << 5) | 1; // 1980-01-01
 const UNIX_0644 = (0o100644 << 16) >>> 0;
 
+/** More entries than a non-zip64 archive can name. */
+export class ZipLimitError extends Error {
+  constructor() {
+    super("too many files for one zip");
+    this.name = "ZipLimitError";
+  }
+}
+
 export function buildZip(entries: Array<{ path: string; data: Uint8Array }>): Buffer {
   const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  if (sorted.length > 0xffff) throw new Error("too many files for one zip");
+  if (sorted.length > 0xffff) throw new ZipLimitError();
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;

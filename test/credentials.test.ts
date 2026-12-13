@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
 import { configDir, CredentialStore, type StoredAccount } from "../src/credentials.ts";
+import { RefusalError } from "../src/refusal.ts";
 import { tmpDir, sleep } from "./helpers.ts";
 
 const acc = (rt: string): StoredAccount => ({
@@ -90,4 +91,36 @@ test("the lock lets one holder in at a time, and a stale lock is broken", async 
   const t0 = Date.now();
   await store.withLock(async () => {});
   assert.ok(Date.now() - t0 < 2000);
+});
+
+test("a live credentials lock is refreshed, so another process does not steal it", async () => {
+  const store = new CredentialStore(path.join(tmpDir(), "credentials.json"));
+  const lock = store.file + ".lock";
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const held = store.withLock(() => gate, { staleMs: 80, heartbeatMs: 25, waitMs: 500 });
+  await sleep(120);
+  const age = Date.now() - (await fsp.stat(lock)).mtimeMs;
+  assert.ok(age < 70, `lock age ${age}ms`);
+  let entered = false;
+  await assert.rejects(
+    store.withLock(async () => {
+      entered = true;
+    }, { staleMs: 80, heartbeatMs: 25, waitMs: 40 }),
+    (err: unknown) => err instanceof RefusalError && err.refusal.code === "credentials_busy"
+  );
+  assert.equal(entered, false);
+  release();
+  await held;
+});
+
+test("writing over an unreadable sign-in file keeps the old bytes aside", async () => {
+  const store = new CredentialStore(path.join(tmpDir(), "credentials.json"));
+  await fsp.mkdir(store.dir, { recursive: true });
+  await fsp.writeFile(store.file, "{not json", { mode: 0o600 });
+  await store.put("https://api.heypcb.ai", acc("hpcb_rt_NEW"));
+  assert.equal((await store.account("https://api.heypcb.ai"))?.refreshToken, "hpcb_rt_NEW");
+  assert.equal(await fsp.readFile(store.file + ".broken", "utf8"), "{not json");
 });

@@ -28,6 +28,15 @@ function inside(child: string, parent: string): boolean {
   return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
 }
 
+/** macOS and Windows treat directory names as the same letters in another case. */
+function fold(p: string, platform: NodeJS.Platform): string {
+  return platform === "darwin" || platform === "win32" ? p.toLowerCase() : p;
+}
+
+function insideOn(child: string, parent: string, platform: NodeJS.Platform): boolean {
+  return inside(fold(child, platform), fold(parent, platform));
+}
+
 function tilde(p: string, home: string): string {
   return inside(p, home) ? "~" + p.slice(home.length) : p;
 }
@@ -44,8 +53,9 @@ async function realOrNull(p: string): Promise<string | null> {
  * The real folder to write into, created if it is missing and inside home.
  * Throws RefusalError with a fix the agent can act on.
  */
-export async function resolveTargetDir(input: unknown, opts: { home?: string; cwd?: string; extraSecretDirs?: string[]; protectedDirs?: string[] } = {}): Promise<string> {
+export async function resolveTargetDir(input: unknown, opts: { home?: string; cwd?: string; extraSecretDirs?: string[]; protectedDirs?: string[]; platform?: NodeJS.Platform } = {}): Promise<string> {
   const home = path.resolve(opts.home ?? os.homedir());
+  const platform = opts.platform ?? process.platform;
   if (typeof input !== "string" || !input.trim()) {
     throw new RefusalError(refusal("bad_dir", "`dir` is empty.", "Pass the folder to save into as `dir` (an absolute path, or ~/…)."));
   }
@@ -77,13 +87,13 @@ export async function resolveTargetDir(input: unknown, opts: { home?: string; cw
 
   for (const s of [...SECRET_DIRS, ...(opts.extraSecretDirs ?? [])]) {
     const secret = path.join(realHome, ...s.split("/"));
-    if (inside(real, secret)) {
+    if (insideOn(real, secret, platform)) {
       throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(secret, realHome)}: it holds keys or sign-ins.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
     }
   }
   for (const p of opts.protectedDirs ?? []) {
     const realP = (await realOrNull(p)) ?? path.resolve(p);
-    if (inside(real, realP)) {
+    if (insideOn(real, realP, platform)) {
       throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(realP, realHome)}: it holds this computer's HeyPCB sign-in.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
     }
   }
@@ -198,6 +208,11 @@ export async function writeAtomic(dir: string, name: string, chunks: AsyncIterab
     await fh.sync();
     await fh.close();
     await fsp.rename(tmp, finalPath);
+    const dirHandle = await fsp.open(dir, "r").catch(() => null);
+    if (dirHandle) {
+      await dirHandle.sync().catch(() => {});
+      await dirHandle.close().catch(() => {});
+    }
   } catch (err) {
     await fh.close().catch(() => {});
     await fsp.rm(tmp, { force: true });

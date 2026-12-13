@@ -357,7 +357,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           const form = await new Response(new Uint8Array(body), { headers: { "content-type": String(req.headers["content-type"]) } }).formData();
           const raw = form.get("manifest"); const upload = form.get("file");
           if (typeof raw !== "string" || !upload || typeof upload === "string" || form.get("mode") !== "replace") return json(res,422,{ok:false,code:"bad_upload",error:"missing zip/manifest/mode",fix:"",written:false});
-          const b = JSON.parse(raw) as { baseRevision:string; board:{path:string;sha256:string;source:string}; files:Array<{path:string;sha256:string}> };
+          const b = JSON.parse(raw) as { baseRevision:string; board:{path:string;sha256:string;source:string}|null; files:Array<{path:string;sha256:string}> };
           recorded.sync = { baseRevision:b.baseRevision, files:b.files, delete:[] };
           const syncKey = String(req.headers["idempotency-key"] ?? "");
           const signature = JSON.stringify(b);
@@ -369,7 +369,11 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           }
           if (b.baseRevision !== rev(p)) return json(res,409,{ok:false,code:"sync_conflict",error:"HeyPCB changed",fix:"",written:false,serverRevision:rev(p)});
           const incoming = readZip(Buffer.from(await upload.arrayBuffer()));
-          if (b.board.source !== "disk" || b.files.length !== incoming.size || b.files.some((f) => !incoming.has(f.path) || sha(incoming.get(f.path)!) !== f.sha256) || b.board.sha256 !== sha(incoming.get(b.board.path)!)) return json(res,422,{ok:false,code:"bad_manifest",error:"manifest differs from zip",fix:"",written:false});
+          const boardFile = b.board?.path;
+          const boardOk = b.board == null
+            ? ![...incoming.keys()].some((name) => name.endsWith(".kicad_pcb") && !name.includes("/"))
+            : b.board.source === "disk" && typeof boardFile === "string" && incoming.has(boardFile) && b.board.sha256 === sha(incoming.get(boardFile)!);
+          if (!boardOk || b.files.length !== incoming.size || b.files.some((f) => !incoming.has(f.path) || sha(incoming.get(f.path)!) !== f.sha256)) return json(res,422,{ok:false,code:"bad_manifest",error:"manifest differs from zip",fix:"",written:false});
           recorded.sync.delete = [...p.files.keys()].filter((f) => !incoming.has(f));
           p.files = incoming; p.revision++;
           const answer = {ok:true,revision:rev(p),unchanged:false,changed:b.files.map((f) => f.path),removed:recorded.sync.delete};

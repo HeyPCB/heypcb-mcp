@@ -732,9 +732,11 @@ test("restore_local lists the backups and puts one back, backing up what it repl
   assert.equal(sc(missing).code, "no_backup");
 });
 
-test("unavailable part installation is not advertised or allowed to mutate libraries", async () => {
+test("unavailable part installation is advertised and refuses before it writes", async () => {
   const { root, id, call, client } = await bound();
-  assert.ok(!(await client.listTools()).tools.some((t) => t.name === "install_parts"));
+  const listed = (await client.listTools()).tools.find((t) => t.name === "install_parts");
+  assert.ok(listed);
+  assert.match(listed.description ?? "", /parts_assets_unsupported/);
   const original = await read(root, "sym-lib-table");
   const refused = await call("install_parts", { path: root, parts: ["C2040"] });
   assert.equal(sc(refused).code, "parts_assets_unsupported");
@@ -861,4 +863,46 @@ test("malicious persisted paths and a linked gitignore are refused without outsi
   await fsp.rm(path.join(root,".gitignore")); await fsp.symlink(outside,path.join(root,".gitignore"));
   await assert.rejects(ignoreInGit(root), (e:any) => e.refusal?.code === "symlink_escape");
   assert.equal(await fsp.readFile(outside,"utf8"),"keep");
+});
+
+test("a schematic-only project syncs without a board file", async () => {
+  const s = await setup();
+  const root = path.join(s.home, "projects", "sch-only");
+  await fsp.mkdir(root, { recursive: true });
+  await fsp.writeFile(path.join(root, "only.kicad_pro"), "{}\n");
+  await fsp.writeFile(path.join(root, "only.kicad_sch"), "(kicad_sch (version 20231120))\n");
+  const opened = await s.call("open_kicad_project", { path: root });
+  assert.equal(opened.isError, undefined, JSON.stringify(opened.structuredContent));
+  const files = sc(opened).uploaded.files as string[];
+  assert.ok(files.includes("only.kicad_sch"));
+  assert.ok(!files.includes("only.kicad_pcb"));
+  await fsp.writeFile(path.join(root, "only.kicad_sch"), "(kicad_sch (version 20231120) (generator eeschema))\n");
+  const again = await s.call("open_kicad_project", { path: root });
+  assert.equal(again.isError, undefined, JSON.stringify(again.structuredContent));
+  const sent = puts(s.fake);
+  assert.equal(sent.length, 1);
+  assert.ok(!sent[0].files.some((f) => f.path.endsWith(".kicad_pcb")));
+});
+
+test("a corrupt later download writes none of the files already fetched", async () => {
+  const { root, id, api, fake } = await bound();
+  const project = fake.projects.get(id)!;
+  project.files.set("blinky.kicad_pcb", Buffer.from("(kicad_pcb changed-board)\n"));
+  project.files.set("blinky.kicad_sch", Buffer.from("(kicad_sch changed-sch)\n"));
+  project.revision++;
+  const beforePcb = await read(root, "blinky.kicad_pcb");
+  const beforeSch = await read(root, "blinky.kicad_sch");
+  const ws = await Workspace.load(root);
+  const orig = api.download.bind(api);
+  let downloads = 0;
+  api.download = async (projectId, rel, signal) => {
+    const data = await orig(projectId, rel, signal);
+    downloads++;
+    if (downloads > 1) return Buffer.from("not-the-listed-bytes");
+    return data;
+  };
+  await assert.rejects(pull(ws!, api), (err: unknown) => err instanceof RefusalError && err.refusal.code === "download_corrupt");
+  assert.ok(downloads >= 2);
+  assert.equal(await read(root, "blinky.kicad_pcb"), beforePcb);
+  assert.equal(await read(root, "blinky.kicad_sch"), beforeSch);
 });

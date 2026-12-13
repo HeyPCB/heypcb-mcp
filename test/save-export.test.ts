@@ -34,6 +34,17 @@ async function refusedWith(p: Promise<unknown>, code: string) {
   });
 }
 
+test("secret folders are refused when only the letter case differs on a case-insensitive system", async () => {
+  const { home } = layout();
+  await fsp.mkdir(home, { recursive: true });
+  await refusedWith(resolveTargetDir(path.join(home, ".SSH", "out"), { home, platform: "darwin" }), "protected_dir");
+  await refusedWith(resolveTargetDir(path.join(home, ".Config", "HeyPCB", "out"), { home, platform: "darwin" }), "protected_dir");
+  await refusedWith(resolveTargetDir(path.join(home, "library", "Keychains"), { home, platform: "darwin" }), "protected_dir");
+  await refusedWith(resolveTargetDir(path.join(home, "custom-config", "sub"), { home, platform: "darwin", protectedDirs: [path.join(home, "Custom-Config")] }), "protected_dir");
+  const allowed = await resolveTargetDir(path.join(home, ".SSH", "out"), { home, platform: "linux" });
+  assert.equal(allowed, path.join(home, ".SSH", "out"));
+});
+
 test("inside home: a missing folder is created; outside home: only an existing, writable one", async () => {
   const { home, outside } = layout();
   await fsp.mkdir(home, { recursive: true });

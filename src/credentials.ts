@@ -20,6 +20,7 @@ import { promises as fsp } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
+import { sleep } from "./http.ts";
 import { refusal, RefusalError } from "./refusal.ts";
 
 export type StoredAccount = {
@@ -53,9 +54,7 @@ export function credentialsPath(env: NodeJS.ProcessEnv = process.env): string {
 const LOCK_STALE_MS = 30_000;
 const LOCK_WAIT_MS = 20_000;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
+type LockOptions = { staleMs?: number; waitMs?: number; heartbeatMs?: number };
 
 function isAccount(v: unknown): v is StoredAccount {
   if (!v || typeof v !== "object") return false;
@@ -102,6 +101,7 @@ export class CredentialStore {
 
   /** Write `accounts[base]` (or remove it with `null`). Call under `withLock` when rotating. */
   async put(base: string, account: StoredAccount | null): Promise<void> {
+    await this.quarantineUnreadable();
     const cur = await this.read();
     if (account) cur.accounts[base] = account;
     else delete cur.accounts[base];
@@ -145,8 +145,15 @@ export class CredentialStore {
     }
   }
 
-  /** Run `fn` holding `credentials.json.lock` (one process at a time on this computer). */
-  async withLock<T>(fn: () => Promise<T>): Promise<T> {
+  /**
+   * Run `fn` holding `credentials.json.lock` (one process at a time on this computer).
+   * The holder refreshes the lock's mtime: a token refresh may run as long as its
+   * 30s request, and a lock judged stale at that same 30s would be stolen mid-refresh.
+   */
+  async withLock<T>(fn: () => Promise<T>, opts: LockOptions = {}): Promise<T> {
+    const staleMs = opts.staleMs ?? LOCK_STALE_MS;
+    const waitMs = opts.waitMs ?? LOCK_WAIT_MS;
+    const heartbeatMs = opts.heartbeatMs ?? Math.max(1, Math.floor(staleMs / 3));
     await fsp.mkdir(this.dir, { recursive: true, mode: 0o700 });
     const lock = this.file + ".lock";
     const started = Date.now();
@@ -160,14 +167,14 @@ export class CredentialStore {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         try {
           const st = await fsp.stat(lock);
-          if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          if (Date.now() - st.mtimeMs > staleMs) {
             await fsp.rm(lock, { force: true });
             continue;
           }
         } catch {
           continue; // released meanwhile
         }
-        if (Date.now() - started > LOCK_WAIT_MS) {
+        if (Date.now() - started > waitMs) {
           throw new RefusalError(
             refusal("credentials_busy", "Another HeyPCB process on this computer is holding the sign-in file.", "Call the tool again in a few seconds.", { retryable: true })
           );
@@ -175,10 +182,41 @@ export class CredentialStore {
         await sleep(50 + Math.floor(Math.random() * 100));
       }
     }
+    const heartbeat = setInterval(() => {
+      const now = new Date();
+      void fsp.utimes(lock, now, now).catch(() => {});
+    }, heartbeatMs);
+    heartbeat.unref?.();
     try {
       return await fn();
     } finally {
+      clearInterval(heartbeat);
       await fsp.rm(lock, { force: true });
+    }
+  }
+
+  /**
+   * A file that does not parse is moved aside before a write replaces it, so
+   * the bytes are not destroyed. A missing file is left missing.
+   */
+  private async quarantineUnreadable(): Promise<void> {
+    let text: string;
+    try {
+      text = await fsp.readFile(this.file, "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw err;
+    }
+    try {
+      JSON.parse(text);
+    } catch {
+      const broken = `${this.file}.broken`;
+      try {
+        await fsp.rename(this.file, broken);
+      } catch {
+        await fsp.copyFile(this.file, broken);
+        await fsp.rm(this.file, { force: true });
+      }
     }
   }
 }

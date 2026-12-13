@@ -78,7 +78,7 @@ codex mcp add heypcb -- npx -y @heypcb/mcp && npx -y @heypcb/mcp login
 | Work on a KiCad project in its own folder, edits synced back | ❌ | ✅ `open_kicad_project` |
 | Upload a copy of a KiCad project folder/ZIP, or an Altium, Eagle or EasyEDA board, from your disk | ❌ | ✅ `upload_project` |
 | Save Gerbers, BOM, CPL, STEP to a folder | ❌ | ✅ `save_export` |
-| HeyPCB parts in the project's own libraries | ❌ | Awaiting the parts-assets API |
+| HeyPCB parts in the project's own libraries | ❌ | `install_parts` refuses until the parts-assets API exists |
 | KiCad's own DRC/ERC and exports, free and offline | ❌ | ✅ `check_local`, `export_local` |
 
 Use the remote server unless you use Codex or need one of the local tools.
@@ -92,9 +92,10 @@ current ones.
 
 Seven tools run paid engine work, at what the same work costs on heypcb.ai:
 `build_board`, `ask_inky`, `answer_decision`, `check_board`, `route_board`,
-`place_parts` and `preview_placement` (`estimate` prices them first). Every
-other tool says it is free in its own description; the design and layout
-tools are rate-limited.
+`place_parts` and `preview_placement` (`estimate` prices them first).
+`run_board_script` is billed by engine seconds, and `easyeda_step` and
+`altium_step` are billed like an Inky turn. Every other tool says it is free
+in its own description; the design and layout tools are rate-limited.
 
 <details>
 <summary><b>Let HeyPCB design it</b></summary>
@@ -194,6 +195,79 @@ tools are rate-limited.
 
 </details>
 
+<details>
+<summary><b>Import, stock and production</b></summary>
+
+| Tool | What it does |
+|---|---|
+| `import_project` | Imports a board file from this computer as a new HeyPCB project, with its parts, nets, tracks and vias. |
+| `check_stock` | Says whether this board can be built N times: stock, order quantity, price and alternates for each BOM line. |
+| `production_pack` | Builds everything needed to make this board N times as one zip, and says what is in it. |
+| `search_circuit_world` | Finds published Circuit World boards that match what the user wants. |
+| `clone_circuit_world_board` | Copies a published Circuit World board into the user's account as a new project. |
+
+</details>
+
+<details>
+<summary><b>Copper, scripts and the schematic</b></summary>
+
+| Tool | What it does |
+|---|---|
+| `tidy_tracks` | Straightens tracks already on the board: collinear fragments become one segment, and a staircase becomes one exact 0/45/90 run when it still clears. |
+| `list_board_scripts` | Lists board scripts that made a board like this one better, from HeyPCB's shared library and this account's kept scripts. |
+| `run_board_script` | Runs a Python script against a scratch copy of the board and applies it only when the accept gate says the board is no worse. |
+| `redraw_schematic` | Draws the schematic again from the design, then checks the netlist, updates the board and runs ERC. |
+
+</details>
+
+<details>
+<summary><b>The product and its case</b></summary>
+
+| Tool | What it does |
+|---|---|
+| `get_product_design` | Reads the board's product document and its latest build before either is changed. |
+| `get_case_constraints` | Says what the enclosure needs from the board, and whether the placement already satisfies each need. |
+| `set_part_height` | Records the measured height of one part, and optionally its mating plug's opening, so the case uses that height. |
+| `set_product_brief` | Records what this product is and what the user decided, so later builds start from those words. |
+| `generate_enclosure` | Designs and builds the case for this board, or revises the case it has, and checks it. |
+| `configure_product` | Changes the product at its current revision in one save and one build. |
+| `try_product_script` | Tries a build123d script part on a scratch copy of the product before it is saved. |
+| `get_product_build` | Reads a product build's verdict, findings and files, or where a build that is still running is. |
+| `list_product_versions` | Lists the product document's saved versions, newest first. |
+| `restore_product_version` | Restores the product document to a saved version as a new revision, then builds it. |
+
+</details>
+
+<details>
+<summary><b>Firmware</b></summary>
+
+| Tool | What it does |
+|---|---|
+| `get_firmware` | Reads the board's code in one pass: files, project kind, MCU, where it is built and the last build. |
+| `read_firmware_file` | Reads one file of the board's code as text, with the version a later write must name. |
+| `write_firmware_file` | Writes one file of the board's code, or this board's starter PlatformIO project. |
+| `get_firmware_pins` | Lists the MCU pins, buses and what the design puts on them, so firmware is written for this board. |
+| `build_firmware` | Compiles the board's firmware on HeyPCB's engine and returns errors, sizes and the files it made. |
+| `simulate_firmware` | Builds the board's firmware and runs it on a simulated copy of this board for a bounded time. |
+
+</details>
+
+<details>
+<summary><b>Datasheets, the web, EasyEDA and Altium</b></summary>
+
+| Tool | What it does |
+|---|---|
+| `find_datasheet` | Finds a part's datasheet PDF on the web and returns the text of its first pages. |
+| `read_datasheet` | Reads the text of a datasheet PDF at a public web address. |
+| `web_search` | Searches the web and reads the first results, for an agent whose editor holds no HeyPCB board. |
+| `read_page` | Reads one public web page as text. |
+| `easyeda_step` | One step of Inky designing inside the user's EasyEDA Pro project, for the HeyPCB for EasyEDA helper. |
+| `altium_step` | One step of Inky working inside the Altium Designer session on the user's PC, for HeyPCB for Altium. |
+| `altium_models` | The models this account may name in altium_step, for HeyPCB for Altium's model picker. |
+| `altium_update` | Whether a newer HeyPCB for Altium app is offered to this account, and where to fetch it. |
+
+</details>
+
 `preview_board` shows your agent what it built. Here it highlights the
 hexapod controller's I2C bus, from the STM32G0B1 to both PCA9685 drivers:
 
@@ -213,7 +287,7 @@ logic of its own. It adds the tools that need your files:
 | `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
-| `install_parts` (not advertised) | Refuses before writing until the server exposes a supported parts-assets API. |
+| `install_parts` | Refuses before writing until the server exposes a supported parts-assets API. |
 | `check_local` | KiCad's own DRC or ERC on the project here, with `kicad-cli`: free, no network. A fast pre-check; `check_board` stays the full verification. |
 | `export_local` | Gerbers (+ drill), BOM, pick-and-place or STEP from the project here, with `kicad-cli`. |
 | `restore_local` | Puts back files a sync backed up before HeyPCB's changes replaced them. |
@@ -376,9 +450,8 @@ keeps the folder in sync:
   HeyPCB's version is written beside it as `<file>.heypcb-new`, and syncing
   waits until you choose (`on_conflict: "take_heypcb"` or `"keep_local"`).
   The same choice resolves an edit made on heypcb.ai and here at once;
-- installing parts into the project's own libraries is not offered yet,
-  because the API does not serve the part files it needs. A direct
-  `install_parts` call is refused before it writes anything.
+- `install_parts` is listed and refuses before it writes anything, because
+  the API does not yet serve the part files it needs.
 
 The project stays a normal KiCad project: open it in KiCad at any time.
 List files you never want uploaded in a `.heypcbignore` next to the

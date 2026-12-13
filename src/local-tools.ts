@@ -29,7 +29,7 @@ import { collectProject, locateProject, MAX_PROJECT_BYTES, type Collection } fro
 import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { freeName, resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
 import { FileApi, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
-import { buildZip } from "./zip.ts";
+import { buildZip, ZipLimitError } from "./zip.ts";
 
 export const EXPORT_KINDS = ["gerbers", "kicad", "bom", "cpl", "step"] as const;
 type ExportKind = (typeof EXPORT_KINDS)[number];
@@ -147,7 +147,8 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     description:
       "Copy HeyPCB parts — symbol, footprint and 3D model — into the KiCad project's own libraries (heypcb.kicad_sym, heypcb.pretty/, heypcb.3dshapes/) and add a `heypcb` library to its sym-lib-table and fp-lib-table with ${KIPRJMOD} paths, so the project opens with every part resolved on a computer without HeyPCB. " +
       "Symbols merge by name (never duplicated); a part already installed is updated only when HeyPCB's files changed. On a folder bound with open_kicad_project, add_parts and add_block run this by themselves. " +
-      "`parts`: LCSC codes (C2040) or HeyPCB part ids from search_parts / get_part. Returns each part's heypcb:<symbol> and heypcb:<footprint> ids.",
+      "`parts`: LCSC codes (C2040) or HeyPCB part ids from search_parts / get_part. Returns each part's heypcb:<symbol> and heypcb:<footprint> ids. " +
+      "Until HeyPCB's API serves part assets, calling this refuses before it writes anything (parts_assets_unsupported).",
     inputSchema: {
       type: "object",
       properties: {
@@ -209,9 +210,9 @@ const ALL_LOCAL_TOOLS: Tool[] = [
   },
 ];
 
-// The current public API has no parts-assets route. Retain the library
-// implementation, but do not advertise a tool whose dependency is absent.
-export const LOCAL_TOOLS = ALL_LOCAL_TOOLS.filter((t) => t.name !== "install_parts");
+// The parts-assets route is not on the public API yet. The tool stays listed
+// and refuses before it writes; the library code is what it will call once the route exists.
+export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
 export const LOCAL_TOOL_NAMES = new Set(LOCAL_TOOLS.map((t) => t.name));
 
 /** `workspaces` is the server's one registry (it holds each folder's lock); a caller without one gets its own. */
@@ -227,7 +228,15 @@ type Imported = Created & { col: Collection; zipBytes: number };
 
 /** A collection's files as one zip, refused over the import's cap. */
 function zipped(col: Collection): Buffer {
-  const zip = buildZip(col.files.map((f) => ({ path: f.path, data: f.data })));
+  let zip: Buffer;
+  try {
+    zip = buildZip(col.files.map((f) => ({ path: f.path, data: f.data })));
+  } catch (err) {
+    if (err instanceof ZipLimitError) {
+      throw new RefusalError(refusal("project_too_large", "This project has more than 65,535 files, which is more than one zip can hold.", "Remove files the project does not need (or name them in .heypcbignore), then call the tool again."));
+    }
+    throw err;
+  }
   if (zip.length > MAX_PROJECT_BYTES) {
     throw new RefusalError(
       refusal("project_too_large", `This project zips to ${(zip.length / 1e6).toFixed(1)} MB; HeyPCB takes at most 50 MB.`, "Remove large files the project does not need from its folder (or name them in .heypcbignore), then call the tool again.", {
@@ -545,7 +554,7 @@ export function saveExport(ctx: LocalContext, args: Record<string, unknown>, sig
       if (err instanceof RefusalError || signal?.aborted) throw err;
       return refusalResult(networkRefusal(err, "the export"));
     }
-    if (!res.ok) return refusalResult(await responseRefusal(res, `the ${kind} export`));
+    if (!res.ok) return refusalResult(await responseRefusal(res, `the ${kind} export`, { idempotent: true }));
     let name = safeFileName(dispositionName(res.headers.get("content-disposition")), `${id}-${kind}${EXPORT_EXT[kind]}`);
     if (args.overwrite !== true) name = await freeName(dir, name);
     const saved = await writeAtomic(dir, name, chunksOf(res.body));

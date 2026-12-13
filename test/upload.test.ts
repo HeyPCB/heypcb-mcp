@@ -16,7 +16,7 @@ import { CredentialStore } from "../src/credentials.ts";
 import { collectProject, locateProject } from "../src/kicad-files.ts";
 import { saveExport, uploadProject } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
-import { buildZip } from "../src/zip.ts";
+import { buildZip, ZipLimitError } from "../src/zip.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
 import { configFor, readZip, TEST_KEY, tmpDir } from "./helpers.ts";
 
@@ -640,4 +640,23 @@ test("a 503 that wrote nothing is sent again with the SAME key; a timeout is nev
   assert.equal(refused.isError, true);
   assert.equal((refused.structuredContent as { code: string }).code, "project_limit");
   assert.equal((refused.structuredContent as { fix: string }).fix, "Upgrade in Settings → Plan & billing.");
+});
+
+test("a bare 500 on import is not sent again and is not marked retryable", async () => {
+  const fake = await startFakeHeypcb({
+    acceptTokens: new Set([TEST_KEY]),
+    importAnswers: [{ status: 500, body: { oops: true } }],
+  });
+  closers.push(fake.close);
+  const res = await uploadProject(ctxFor(fake.mcpUrl), { path: await makeProject() });
+  const body = res.structuredContent as { code: string; retryable: boolean; fix: string };
+  assert.equal(body.code, "server_unavailable");
+  assert.equal(body.retryable, false);
+  assert.match(body.fix, /list_projects/);
+  assert.equal(fake.requests.filter((r) => r.path === "/v1/projects/import").length, 1);
+});
+
+test("more files than one zip can name is a ZipLimitError, not a raw crash", () => {
+  const entries = Array.from({ length: 0x10000 }, (_, i) => ({ path: `f${i}.txt`, data: Buffer.alloc(0) }));
+  assert.throws(() => buildZip(entries), (err: unknown) => err instanceof ZipLimitError);
 });

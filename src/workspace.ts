@@ -219,7 +219,7 @@ export class FileApi {
 
   async list(id: string, signal?: AbortSignal): Promise<Listing> {
     const res = await this.fetch(this.url(id, "/manifest"), { headers: { accept: "application/json" } }, "the project's file list", signal);
-    if (!res.ok) throw new RefusalError(await responseRefusal(res, "the project's file list"));
+    if (!res.ok) throw new RefusalError(await responseRefusal(res, "the project's file list", { idempotent: true }));
     const listing = listingOf(await res.json().catch(() => null));
     if (!listing) throw new RefusalError(refusal("bad_answer", "HeyPCB answered the file list in a shape this version does not read.", "Update with `npx -y @heypcb/mcp@latest`, then call the tool again."));
     return listing;
@@ -228,16 +228,16 @@ export class FileApi {
   async download(id: string, rel: string, signal?: AbortSignal): Promise<Buffer> {
     if (!safeRel(rel)) throw new RefusalError(refusal("unsafe_path", "The file path is not project-relative.", "Read a path from the project's manifest."));
     const res = await this.fetch(this.url(id, `/${rel.split("/").map(encodeURIComponent).join("/")}`), { headers: { accept: "*/*" } }, `${rel}`, signal, 300_000);
-    if (!res.ok) throw new RefusalError(await responseRefusal(res, `the file ${rel}`));
+    if (!res.ok) throw new RefusalError(await responseRefusal(res, `the file ${rel}`, { idempotent: true }));
     return Buffer.from(await res.arrayBuffer());
   }
 
   /** Upload changed files and deletions against `baseRevision`. A 409 comes back as `conflict`, not thrown. */
   async put(id: string, baseRevision: string | null, files: Array<{ path: string; data: Buffer; sha256: string }>, del: string[], signal?: AbortSignal, key: string = randomUUID()): Promise<{ conflict: false; listing: Listing } | { conflict: true; revision: string | null }> {
     const board = files.filter((f) => f.path.endsWith(".kicad_pcb") && !f.path.includes("/"));
-    if (board.length !== 1) throw new RefusalError(refusal("no_single_board", "A sync needs exactly one board file.", "Keep one board in the project folder before syncing."));
+    if (board.length > 1) throw new RefusalError(refusal("no_single_board", "A sync needs at most one board file.", "Keep a single board in the project folder before syncing."));
     const form = new FormData();
-    form.set("manifest", JSON.stringify({ baseRevision, board: { path: board[0].path, sha256: board[0].sha256, source: "disk" }, files: files.map((f) => ({ path: f.path, sha256: f.sha256 })), kicadVersion: null }));
+    form.set("manifest", JSON.stringify({ baseRevision, board: board.length === 1 ? { path: board[0].path, sha256: board[0].sha256, source: "disk" } : null, files: files.map((f) => ({ path: f.path, sha256: f.sha256 })), kicadVersion: null }));
     form.set("mode", "replace");
     form.set("file", new Blob([new Uint8Array(buildZip(files))], { type: "application/zip" }), "project.zip");
     const recover = async (): Promise<{ conflict: false; listing: Listing }> => {
@@ -386,6 +386,13 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
   };
   const conflicts = new Set(opts.takeHeypcb ? [] : ws.state.conflicts);
   const onServer = new Set<string>();
+  // Download and check every file before the first write. A later failure
+  // must not leave the earlier files already replaced.
+  type Staged =
+    | { kind: "synced"; path: string; sha: string }
+    | { kind: "conflict"; path: string; data: Buffer; remote: string; local: string }
+    | { kind: "replace"; path: string; data: Buffer; sha: string; abs: string; recLocal: string; seenSha: string | null };
+  const staged: Staged[] = [];
 
   for (const f of listing.files) {
     if (!safeRel(f.path)) continue;
@@ -395,7 +402,7 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     const cur = await readIfFile(abs);
     const curSha = cur ? sha256(cur) : null;
     if (curSha === f.sha256) {
-      ws.state.files[f.path] = { local: f.sha256, remote: f.sha256 };
+      staged.push({ kind: "synced", path: f.path, sha: f.sha256 });
       continue;
     }
     if (rec && rec.remote === f.sha256 && !opts.takeHeypcb) continue; // unchanged on HeyPCB
@@ -409,25 +416,39 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     const currentSha = current ? sha256(current) : null;
     const editedHere = currentSha !== curSha || (current !== null && (!rec || currentSha !== rec.local));
     if (editedHere && !opts.takeHeypcb) {
-      await writeInside(ws.root, f.path + NEW_SUFFIX, data);
-      ws.state.files[f.path] = { local: rec?.local ?? "", remote: f.sha256 };
-      conflicts.add(f.path);
-      out.conflicts.push(f.path);
+      staged.push({ kind: "conflict", path: f.path, data, remote: f.sha256, local: rec?.local ?? "" });
       continue;
     }
-    if (current) await backup(f.path, current);
-    const afterBackup = await readIfFile(await pathInside(ws.root, f.path));
-    if ((afterBackup ? sha256(afterBackup) : null) !== currentSha) {
-      await writeInside(ws.root, f.path + NEW_SUFFIX, data);
-      ws.state.files[f.path] = { local: rec?.local ?? "", remote: f.sha256 };
-      conflicts.add(f.path); out.conflicts.push(f.path);
+    staged.push({ kind: "replace", path: f.path, data, sha: f.sha256, abs, recLocal: rec?.local ?? "", seenSha: currentSha });
+  }
+
+  for (const step of staged) {
+    if (step.kind === "synced") {
+      ws.state.files[step.path] = { local: step.sha, remote: step.sha };
       continue;
     }
-    await writeInside(ws.root, f.path, data);
-    if (await openInKicad(abs)) out.openInKicad.push(f.path);
-    ws.state.files[f.path] = { local: f.sha256, remote: f.sha256 };
-    conflicts.delete(f.path);
-    out.changed.push(f.path);
+    if (step.kind === "conflict") {
+      await writeInside(ws.root, step.path + NEW_SUFFIX, step.data);
+      ws.state.files[step.path] = { local: step.local, remote: step.remote };
+      conflicts.add(step.path);
+      out.conflicts.push(step.path);
+      continue;
+    }
+    const current = await readIfFile(await pathInside(ws.root, step.path));
+    if (current) await backup(step.path, current);
+    const afterBackup = await readIfFile(await pathInside(ws.root, step.path));
+    if ((afterBackup ? sha256(afterBackup) : null) !== step.seenSha) {
+      await writeInside(ws.root, step.path + NEW_SUFFIX, step.data);
+      ws.state.files[step.path] = { local: step.recLocal, remote: step.sha };
+      conflicts.add(step.path);
+      out.conflicts.push(step.path);
+      continue;
+    }
+    await writeInside(ws.root, step.path, step.data);
+    if (await openInKicad(step.abs)) out.openInKicad.push(step.path);
+    ws.state.files[step.path] = { local: step.sha, remote: step.sha };
+    conflicts.delete(step.path);
+    out.changed.push(step.path);
   }
 
   await ws.assertBound();

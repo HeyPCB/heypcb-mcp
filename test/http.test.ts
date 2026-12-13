@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { anySignal } from "../src/http.ts";
+import { anySignal, chunksOf, networkRefusal, responseRefusal } from "../src/http.ts";
 
 /** Keep the process alive while the helper's unref'ed timer runs, with a bounded wait. */
 function untilAborted(signal: AbortSignal): Promise<void> {
@@ -95,4 +95,55 @@ test("anySignal timeout preserves unrelated listeners and other active signals",
   assert.equal(timedOut.reason, timeoutReason);
   assert.equal(notifications, 1);
   assert.equal(getEventListeners(parent.signal, "abort").length, 0);
+});
+
+function jsonResponse(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+test("a bare server error is retryable only for an idempotent call", async () => {
+  const read = await responseRefusal(jsonResponse(500, { oops: true }), "the file list", { idempotent: true });
+  assert.equal(read.code, "server_unavailable");
+  assert.equal(read.retryable, true);
+  const write = await responseRefusal(jsonResponse(500, { oops: true }), "the upload");
+  assert.equal(write.retryable, false);
+  assert.match(write.fix, /list_projects/);
+  const unwritten = await responseRefusal(jsonResponse(503, { written: false }), "the upload");
+  assert.equal(unwritten.retryable, true);
+  const said = await responseRefusal(jsonResponse(504, { ok: false, code: "import_timeout", error: "maybe imported", fix: "Check your boards.", retryable: true }), "the upload");
+  assert.equal(said.code, "import_timeout");
+  assert.equal(said.retryable, true);
+});
+
+test("a timeout is retryable and a cancellation is not, without the raw error text", () => {
+  const timed = networkRefusal(Object.assign(new Error("https://api.example/secret timed out"), { name: "TimeoutError" }), "the upload");
+  assert.equal(timed.code, "timed_out");
+  assert.equal(timed.retryable, true);
+  assert.doesNotMatch(timed.error, /secret/);
+  const cancelled = networkRefusal(Object.assign(new Error("https://api.example/secret aborted"), { name: "AbortError" }), "the upload");
+  assert.equal(cancelled.code, "cancelled");
+  assert.equal(cancelled.retryable, false);
+  assert.doesNotMatch(cancelled.error, /secret/);
+  const down = networkRefusal(Object.assign(new Error("https://api.example/secret failed"), { cause: { code: "ECONNRESET" } }), "the upload");
+  assert.equal(down.code, "network_error");
+  assert.match(down.error, /ECONNRESET/);
+  assert.doesNotMatch(down.error, /secret/);
+});
+
+test("chunksOf cancels the body when reading stops early", async () => {
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([1]));
+      controller.enqueue(new Uint8Array([2]));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  for await (const chunk of chunksOf(body)) {
+    assert.equal(chunk[0], 1);
+    break;
+  }
+  assert.equal(cancelled, true);
 });

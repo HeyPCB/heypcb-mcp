@@ -60,17 +60,9 @@ export class Spend {
     }
     let maxCost = perCall;
     if (this.cap !== null) {
+      // Charged tools already returned spend_cap_unsupported above: the server
+      // does not enforce a cap, so a reached total is that refusal, not a second code.
       const left = round(this.cap - this.total);
-      if (left <= 0 && !FREE_TOOLS.has(tool)) {
-        return {
-          refusal: refusal(
-            "spend_cap_reached",
-            `This session has spent ${this.total}${this.unit ? " " + this.unit : ""} of its ${this.cap} cap (--max-spend), so the call was not sent.`,
-            "Tell the user the cap is reached. Free tools (whoami, estimate, reads of the design, the local tools) still work; a higher cap needs the user to restart the server with a larger --max-spend.",
-            { spent: this.total, cap: this.cap, unit: this.unit }
-          ),
-        };
-      }
       maxCost = Math.max(0, maxCost === null ? left : Math.min(maxCost, left));
     }
     if (maxCost !== null) h.maxCost = maxCost;

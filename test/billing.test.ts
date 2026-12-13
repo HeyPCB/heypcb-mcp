@@ -46,6 +46,17 @@ test("--max-spend parses as a number, anywhere in the arguments", () => {
   assert.ok("error" in parseMaxSpend(["--max-spend", "lots"]));
 });
 
+test("a session that has already spent its cap still refuses charged tools as unsupported", () => {
+  const s = new Spend(1);
+  s.total = 1;
+  s.unit = "USD";
+  const charged = s.prepare("edit_board", undefined);
+  assert.ok("refusal" in charged);
+  assert.equal(charged.refusal.code, "spend_cap_unsupported");
+  const free = s.prepare("whoami", undefined);
+  assert.ok("meta" in free);
+});
+
 test("an agent's own key and trace are kept without claiming server-side cap support", () => {
   const s = new Spend(null);
   const r = s.prepare("edit_board", { trace: "t", heypcb: { idempotencyKey: "k1" } });
