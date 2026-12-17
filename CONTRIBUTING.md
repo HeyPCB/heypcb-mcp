@@ -5,12 +5,6 @@ npm has. Every push to `main` is a release: this repository's CI publishes
 it to npm with provenance (the next patch version, unless `package.json`
 names a newer one), tags the commit and makes its GitHub release.
 
-HeyPCB's own repository keeps a copy of this package and merges this
-repository's `main` into it, so work merged here is never lost there. Work
-done there first may arrive here as one release commit, "Release <version>
-(monorepo <sha>)", made only on top of everything already on `main` here:
-it adds to this repository's history and never replaces it.
-
 - **Issues**: open them here — bugs, questions, agents or platforms that do
   not work, ideas.
 - **Pull requests** are welcome. CI runs the tests on every pull request,

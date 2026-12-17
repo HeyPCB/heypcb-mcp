@@ -5,6 +5,14 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.16
+
+- The tool list now omits `install_parts`, which always refused requests.
+  Older clients with a cached tool list still get a local refusal. Adding
+  parts to a board continues to sync project files.
+- The README distinguishes remote tools, API requests made by the client
+  and operations that stay on your computer.
+
 ## 0.1.15
 
 ### This package
@@ -169,11 +177,9 @@ code-quality pass, first published in this release):
 - **The board's firmware** (2026-11-19): `get_firmware`, `read_firmware_file`,
   `write_firmware_file`, `get_firmware_pins`, `build_firmware` and
   `simulate_firmware`. Your agent writes a board's firmware against its real
-  pin map, builds it on HeyPCB, and runs it on a simulated copy of the board
-  (RP2040, RP2350 and AVR boards on HeyPCB's server; STM32 and nRF52840 on
-  Renode; ESP32 and ESP32-C3 on QEMU), reading back the serial output, what
-  it typed to it, each pin's level changes and the LEDs. Builds and runs are
-  free, 60 an hour.
+  pin map, builds it on HeyPCB, and runs it on a simulated copy of the board,
+  reading back serial output, pin changes and LED activity. Builds and runs
+  are free within the account's limits.
 - **A case for the board** (2026-11-16): `get_product_design`,
   `get_case_constraints`, `set_part_height`, `set_product_brief`,
   `generate_enclosure`, `configure_product`, `try_product_script`,

@@ -24,24 +24,6 @@ test("the package is a self-contained bin: no runtime dependency to resolve on t
   for (const [name, version] of Object.entries<string>(pkg.devDependencies)) assert.match(version, /^\d+\.\d+\.\d+$/, `${name} is pinned exactly`);
 });
 
-// Names that would point a reader of the public source at the private monorepo or a person: its
-// repository and owner, and its internal paths. Built from parts so this file does not match itself.
-const PRIVATE_NAMES = new RegExp(
-  [
-    ["Justin", "3134"].join(""),
-    ["HeyPCB", "HeyPCB(?![\\w-])"].join("/"),
-    ["docs", "rules"].join("/"),
-    ["apps", "web"].join("/"),
-    ["runner", ""].join("/"),
-    ["kicad", "_tools"].join(""),
-    ["clients", "(?:mcp|kicad)"].join("/"),
-  ].join("|"),
-  "i",
-);
-
-// The source is public at HeyPCB/heypcb-mcp, the repository whose CI publishes the package with
-// provenance (npm checks that the provenance statement's repository is package.json's). 0.1.0
-// linked a private repository under a personal account instead: a dead link on npm's page.
 const PUBLIC_REPO = "HeyPCB/heypcb-mcp";
 
 test("package.json links the public source repository, and only it", () => {
@@ -51,7 +33,6 @@ test("package.json links the public source repository, and only it", () => {
   const text = JSON.stringify(pkg);
   const repos = [...text.matchAll(/github\.com[/:]([\w.-]+)\/([\w.-]+?)(?:\.git)?(?=[/"#?]|$)/gi)].map((m) => `${m[1]}/${m[2]}`);
   assert.deepEqual([...new Set(repos)], [PUBLIC_REPO], "every GitHub link is the public repository");
-  assert.doesNotMatch(text, PRIVATE_NAMES);
 });
 
 function* textFiles(dir: string): Generator<string> {
@@ -63,14 +44,22 @@ function* textFiles(dir: string): Generator<string> {
   }
 }
 
-test("nothing in the package's source names the private monorepo, its paths or a personal account", () => {
+// Check the public destination directly. Never put a list of private names in public source.
+test("repository links stay public and source has no credential-shaped strings outside test fixtures", () => {
+  const repoLink = /(?:github\.com[/:]|raw\.githubusercontent\.com\/)([\w.-]+\/[\w.-]+)/gi;
+  const key = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|npm_|sk_live_|sk-)[A-Za-z0-9_-]{20,}/;
+  const accountToken = /\bhpcb_(?:pk|at|rt)_[A-Za-z0-9]{16,}/;
   const hits: string[] = [];
   let files = 0;
   for (const file of textFiles(root)) {
     files++;
+    const rel = path.relative(root, file);
     const lines = readFileSync(file, "utf8").split("\n");
     lines.forEach((line, i) => {
-      if (PRIVATE_NAMES.test(line)) hits.push(`${path.relative(root, file)}:${i + 1}: ${line.trim()}`);
+      const otherRepo = [...line.matchAll(repoLink)].some((m) => m[1].replace(/\.$/, "").replace(/\.git$/, "") !== PUBLIC_REPO);
+      if (otherRepo || key.test(line) || (!rel.startsWith(`test${path.sep}`) && accountToken.test(line))) {
+        hits.push(`${rel}:${i + 1}`); // Never echo a possible credential to CI.
+      }
     });
   }
   assert.ok(files > 20, `scanned ${files} files: a scan of nothing is not a clean scan`);
@@ -99,7 +88,9 @@ test("the public repository's CI tests every pull request and is the one publish
 
 test("the README names every local tool and the one-line installs", () => {
   const readme = readFileSync(path.join(root, "README.md"), "utf8");
-  for (const t of [...LOCAL_TOOLS, ...SERIAL_TOOLS]) assert.ok(readme.includes(t.name), t.name);
+  const local = readme.split("\n## The local server")[1].split("\n### ")[0];
+  const rows = [...local.matchAll(/^\| `([a-z_]+)` \|/gm)].map((m) => m[1]);
+  assert.deepEqual(rows.sort(), [...LOCAL_TOOLS, ...SERIAL_TOOLS].map((t) => t.name).sort());
   assert.ok(readme.includes("claude mcp add --transport http heypcb https://api.heypcb.ai/mcp"));
   assert.ok(readme.includes("claude mcp add heypcb -- npx -y @heypcb/mcp"));
 });

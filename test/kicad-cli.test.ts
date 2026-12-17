@@ -13,7 +13,7 @@ import { Auth } from "../src/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { checkFileVersion, cliCandidates, findKicadCli, readCheckResult, readReport } from "../src/kicad-cli.ts";
-import { checkLocal, exportLocal, installPartsTool } from "../src/local-tools.ts";
+import { callLocalTool, checkLocal, exportLocal } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { copyFixture, readZip, tmpDir } from "./helpers.ts";
 
@@ -143,7 +143,7 @@ test("export_local cpl and bom write CSVs", needsKicad, async () => {
   assert.match(await fsp.readFile((bom.structuredContent as { path: string }).path, "utf8"), /R1/);
 });
 
-test("unavailable public installer refuses before path/auth/network access and preserves project files", async () => {
+test("a stale install_parts call refuses before path/auth/network access and preserves project files", async () => {
   const home = tmpDir();
   const root = await copyFixture("blinky2", home);
   const snapshot = async (dir: string): Promise<Array<[string, string]>> => {
@@ -161,7 +161,7 @@ test("unavailable public installer refuses before path/auth/network access and p
   context.auth.bearer = async () => { authOrNetworkCalls++; throw new Error("Installer must refuse before authentication"); };
   context.auth.fetch = async () => { authOrNetworkCalls++; throw new Error("Installer must not request unavailable assets"); };
   let pathReads = 0;
-  const res = await installPartsTool(context, { get path() { pathReads++; return root; }, parts: ["C2040", "C1525"] });
+  const res = await callLocalTool(context, "install_parts", { get path() { pathReads++; return root; }, parts: ["C2040", "C1525"] });
   assert.equal(res.isError, true);
   const body = res.structuredContent as { code: string; written: boolean; retryable: boolean };
   assert.equal(body.code, "parts_assets_unsupported");
