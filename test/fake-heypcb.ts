@@ -14,6 +14,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, McpError, type Prompt, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import { createHash, webcrypto } from "node:crypto";
 import { readZip } from "./helpers.ts";
+import type { RotationModel } from "./fake-rotation.ts";
 
 // The SDK's SERVER transport (only this fake uses it) reads the global
 // `crypto`, which Node 18 does not define without a flag.
@@ -89,11 +90,31 @@ export type Recorded = { method: string; path: string; headers: http.IncomingHtt
 /** What one POST /v1/projects/import carried: the multipart `file` part as sent, the `name` field, the key. */
 export type ImportUpload = { fileName: string; type: string; data: Buffer; name: string | null; idempotencyKey: string | null };
 
+/**
+ * One tool's calls answered on an event stream written by hand, as HeyPCB's
+ * own server writes it: a `: keepalive` comment at once, then `every`, then
+ * `then`. The SDK server the fake otherwise uses sends no comments, and
+ * cannot break a stream halfway.
+ */
+export type StreamScript = {
+  /** The tool (or with `method` "prompts/get", the prompt) whose calls are scripted. */
+  name: string;
+  method?: "tools/call" | "prompts/get";
+  /** Send no response at all, not even its headers: the request just hangs. */
+  noHeaders?: boolean;
+  /** `count` times, `ms` apart: a `: keepalive` comment ("beat") or a progress notification ("progress"). */
+  every?: { ms: number; count: number; send: "beat" | "progress" };
+  /** Then: the answer ("done"), the connection dropped, the stream ended with no answer, or nothing more on an open connection. */
+  then: "answer" | "drop" | "end" | "silent";
+};
+
 export type FakeOptions = {
   /** Bearers /mcp and /v1 accept. Anything else is 401 token_expired. */
   acceptTokens?: Set<string>;
   /** Answers for POST /oauth/token, in order (the last repeats). */
   tokenAnswers?: Array<{ status: number; body: Record<string, unknown> }>;
+  /** The server's refresh rotation, modelled (fake-rotation.ts): refresh grants and revokes go to it instead. */
+  rotation?: RotationModel;
   deviceCodeAnswer?: { status: number; body: Record<string, unknown> };
   /** Answers for POST /v1/projects/import, in order (the last repeats). */
   importAnswers?: Array<{ status: number; body: Record<string, unknown> }>;
@@ -102,6 +123,8 @@ export type FakeOptions = {
   mcpStatus?: number;
   /** Lose one tool's reply after dispatch, without breaking discovery. */
   mcpCallFault?: { name: string; status?: number };
+  /** Answer a tool's calls on a scripted event stream (to break or quiet it halfway): one script per name. */
+  mcpStream?: StreamScript | StreamScript[];
   /** Offer the project file API (default true). */
   filesApi?: boolean;
   dropPutReply?: boolean;
@@ -129,6 +152,8 @@ export type Fake = {
   rpc: Array<{ method?: string; id?: unknown; params?: Record<string, unknown> }>;
   /** JSON-RPC ids of tools/call requests the fake saw cancelled. */
   cancelled: unknown[];
+  /** Each call `mcpStream` answered: its JSON-RPC id, and whether its connection has closed. */
+  streams: Array<{ id: unknown; closed: boolean }>;
   /** Every import upload, parsed, in the order it arrived. */
   imports: ImportUpload[];
   opts: FakeOptions;
@@ -155,10 +180,30 @@ function json(res: http.ServerResponse, status: number, body: unknown, headers: 
   res.end(JSON.stringify(body));
 }
 
+/** A call answered as `script` says (StreamScript). A response left open ends when the fake closes. */
+async function scripted(res: http.ServerResponse, call: { id?: unknown; params?: { _meta?: { progressToken?: unknown } } }, script: StreamScript): Promise<void> {
+  if (script.noHeaders) return;
+  const frame = (message: unknown) => `event: message\ndata: ${JSON.stringify(message)}\n\n`;
+  res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store" });
+  res.write(": keepalive\n\n");
+  const every = script.every;
+  for (let i = 1; every && i <= every.count; i++) {
+    await new Promise((r) => setTimeout(r, every.ms));
+    if (res.destroyed) return;
+    const progress = { jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: call.params?._meta?.progressToken, progress: i, total: every.count } };
+    res.write(every.send === "beat" ? ": keepalive\n\n" : frame(progress));
+  }
+  const result = script.method === "prompts/get" ? { messages: [] } : { content: [{ type: "text", text: "done" }] };
+  if (script.then === "answer") res.end(frame({ jsonrpc: "2.0", id: call.id, result }));
+  else if (script.then === "drop") res.socket?.destroy();
+  else if (script.then === "end") res.end();
+}
+
 export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
   const requests: Recorded[] = [];
   const rpc: Fake["rpc"] = [];
   const cancelled: unknown[] = [];
+  const streams: Fake["streams"] = [];
   const imports: ImportUpload[] = [];
   const inflight = new Map<string, AbortController>();
   let tokenIdx = 0;
@@ -300,6 +345,13 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           }
           return res.destroy();
         }
+        const script = [opts.mcpStream ?? []].flat().find((s) => parsed.method === (s.method ?? "tools/call") && parsed.params?.name === s.name);
+        if (script) {
+          const seen = { id: parsed.id as unknown, closed: false };
+          streams.push(seen);
+          res.on("close", () => (seen.closed = true));
+          return void scripted(res, parsed, script);
+        }
         const s = mcpServer();
         const t = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
         res.on("close", () => {
@@ -316,6 +368,14 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           body: { device_code: "hpcb_dc_fake", user_code: "BCDF-GHJK", verification_uri: "http://x/connect", verification_uri_complete: "http://x/connect?code=BCDF-GHJK", expires_in: 900, interval: 5 },
         };
         return json(res, a.status, a.body);
+      }
+      if (url.pathname === "/oauth/token" && req.method === "POST" && opts.rotation) {
+        const form = new URLSearchParams(body.toString("utf8"));
+        if (form.get("grant_type") === "refresh_token") return await opts.rotation.answer(form.get("refresh_token") ?? "", res, json);
+      }
+      if (url.pathname === "/oauth/revoke" && req.method === "POST" && opts.rotation) {
+        opts.rotation.revoke(new URLSearchParams(body.toString("utf8")).get("token") ?? "");
+        return json(res, 200, {});
       }
       if (url.pathname === "/oauth/token" && req.method === "POST") {
         const list = opts.tokenAnswers ?? [{ status: 400, body: { error: "invalid_grant" } }];
@@ -428,6 +488,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
     requests,
     rpc,
     cancelled,
+    streams,
     imports,
     opts,
     projects,

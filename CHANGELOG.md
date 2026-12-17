@@ -5,6 +5,137 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.15
+
+### This package
+
+- **A lost connection is noticed within 90 seconds, not after 10
+  minutes.** When the network dropped while a HeyPCB tool ran, its reply
+  was lost, but the call kept waiting for it until its whole 10-minute
+  budget ran out, and only then said `write_outcome_unknown` (cause
+  `remote_timeout`). The MCP SDK this package uses sees a broken response
+  stream and lets it go, and a connection that dies without a reset says
+  nothing at all. Now each call's reply is watched as it comes. HeyPCB's
+  server sends a sign of life at least every 15 seconds while a call runs,
+  so a stream that breaks, or ends without the answer, is reported at once,
+  and one that sends nothing for 90 seconds is reported then. A write still
+  answers `write_outcome_unknown` naming the read to make first (its cause
+  is now `remote_unreachable`). It is never sent again, and it is not
+  cancelled on HeyPCB: a turn or routing job it started runs on, to be
+  collected. A read answers `remote_unreachable`, retryable. Only that
+  call ends; others running at the same time carry on. A long call that
+  keeps sending progress or signs of life runs as long as it needs, and
+  `HEYPCB_MCP_TIMEOUT_MS` still bounds one that sends no progress.
+- **Fewer sign-outs after a renewal goes wrong.** About one sign-in in ten
+  through this package ended with HeyPCB's server treating a renewal as a
+  stolen token, for two reasons. Both are fixed:
+  - When several agents on one computer renewed at once, a renewal that
+    took 30 seconds or longer could have its lock taken by another process.
+    That process then sent the same token again. Now the process holding
+    the lock keeps it until it is done, however long that takes. Another
+    process takes the lock only when the holder has stopped running, or
+    when the lock has gone 30 seconds untouched and then 12 more while the
+    other process watched it.
+  - When a renewal's answer never arrived (a timeout, a dropped connection,
+    a gateway error, or the agent stopping this package while it waited),
+    the package kept the old token. It sent that token again later, often
+    too late for the server to accept it. Now the package records each
+    renewal before it sends it. If the answer is lost, it sends the token
+    once more within the 120 seconds the server allows. If that is not
+    possible, it ends the sign-in as a normal sign-out and asks you to run
+    `npx @heypcb/mcp login`. It no longer sends a token that the server
+    would treat as stolen.
+- A renewal that never left your computer (no network, connection refused,
+  a TLS handshake that failed, a 503 from the server) leaves your sign-in
+  unchanged, as before.
+- When the agent stops this package while a renewal is in progress, the
+  package waits up to 12 seconds for the answer and saves it.
+- **Talk to a real board over a serial port.** Five new local tools,
+  `serial_list_ports`, `serial_open`, `serial_read`, `serial_write` and
+  `serial_close`, open a serial port on this computer at a baud rate, keep
+  what the board sends (up to 256 KB unread), send it a line and close it.
+  They run on macOS and Linux with no extra install (the system's `stty`
+  sets the line), need no HeyPCB sign-in, and send nothing to HeyPCB. On
+  Windows they refuse by name and point at WSL.
+- **Upload Altium schematic sheets with no board.** `upload_project` also
+  takes a `.SchDoc`, or the `.PrjPcb` or folder of an Altium project whose
+  board (`.PcbDoc`) is not on this computer, which 0.1.14 refused
+  (`unsupported_file_type`, `no_board`). HeyPCB reads the sheets' parts
+  and connections into a new schematic-only project, the schematic drawn
+  over a new blank board. A project's sheets go zipped with its `.PrjPcb`:
+  the project file, every sheet it lists, and any sheet their sheet symbols
+  name that it does not list; nothing else of the folder. A sheet a project
+  lists, or a folder of them below or beside the project's, goes with the
+  rest of them, since Altium connects a project's sheets as one design and
+  one alone would come in cut off. A sheet that is not where the project
+  says is looked for by its name in the folder uploaded, or, for a sheet
+  or a folder of sheets named beside their project, only in the project's
+  folder and the sheets'; a named folder's sheets the project does not take
+  are named in the result. A sheet no project lists goes as it is,
+  zipped with the sheets its own sheet symbols name when it has any. A
+  folder with no project sends every sheet in it, read as one design, and
+  the result says so. A project whose board is here imports from the board,
+  wherever the project lists it; a board over 50 MB, which HeyPCB cannot
+  take, no longer stops its sheets when one of them is named.
+  Refused by name, nothing sent: a sheet the design needs (one the project
+  lists, or one a sheet symbol names) that is not on this computer or lies
+  outside the folder the upload holds, a sheet of a project whose board is
+  here (upload the board: it brings the layout too), more than 200 sheets,
+  a project file HeyPCB's import would misread (saved as UTF-16, or as
+  UTF-8 naming a sheet it would not find), one over 4 MB or one it cannot
+  read, two boards of the name a project lists, and a folder a search could
+  not read or would have to enter more than 5,000 folders of
+  (`folder_too_large`). A project file or folder above the sheets that
+  cannot be read is named in a note and does not stop the upload.
+  `dry_run: true` previews the sheets by the paths and sizes the upload
+  sends, and refuses what the upload refuses before it reads anything: a
+  link out of the folder, more than 200 MB in all, a sheet it cannot
+  measure.
+- **A board's folder is searched whole, or refused by name.** A folder
+  searched for a board that holds more than 5,000 folders, or one it
+  cannot read, is refused naming the move (pass the design's own folder)
+  instead of being decided from the part of it the search read. Files are
+  never counted: a folder of 5,000 exported files is searched whole.
+- **A folder the first search finds nothing in is read whole, or refused
+  by name.** When `upload_project` finds no KiCad project, Altium project or
+  board in a folder, it reads the folder again as HeyPCB's import reads one,
+  to 5,000 folders: an Altium design there (its sheets, or a board found by
+  its name) is sent; a folder it could not read whole is refused naming the
+  move (`folder_too_large`, `project_file_unreadable`) instead of
+  `no_project`.
+- **An Altium project's documents are found as Windows finds them.** A
+  `.PrjPcb` that lists its board or sheets in another case or accents than
+  the disk spells them now goes zipped with them, under the disk's own
+  names; one saved as UTF-16 sends the board it lists, as it is. A board
+  the project lists outside its own folder is sent alone, as the project
+  says.
+- **A hidden file is no board.** In a folder, macOS's `._` twin of a board
+  (written beside each file on FAT and network volumes) is passed by; 0.1.14
+  counted it, and asked which board was meant.
+- **Exports saved at the same time keep every file.** Before, two
+  `save_export` or `export_local` calls saving the same name could both pick
+  it, and the second file replaced the first while both calls reported
+  success. Without
+  `overwrite`, each export now takes its name when the finished file is saved:
+  `board.zip`, then `board-2.zip`, and so on. This works on exFAT and FAT32
+  drives and on shares without hard links too. If the temporary file cannot be
+  removed afterwards, the result still gives the saved path, with a
+  `cleanupWarning`. Contributed by Simran Kaur
+  ([mightysimran](https://github.com/mightysimran)) in
+  [heypcb-mcp#36](https://github.com/HeyPCB/heypcb-mcp/pull/36).
+- **`upload_project` says what to call next.** A board's result carries
+  `next` (`get_board`, then `check_board`), Altium sheets' their own, and
+  what the second reading of a folder or project found is said in `notes`.
+  A board sent as it is also names its `path`, `file` and `format` in
+  `uploaded`.
+
+### HeyPCB's tools
+
+- `find_part_model` and `get_part_model`: a part's real 3D model, found
+  from its footprint's pads (with the transform that places it and its
+  licence), and a ten-minute link to its STEP file. 1¢ a match that finds a
+  model, 5¢ a file when its link serves it; the same file again that day
+  costs nothing.
 ## 0.1.14
 
 ### This package
@@ -30,6 +161,33 @@ agent will notice.
 
 - New: `search_library`, `get_library_item`.
 - The data reads above are priced per use.
+
+The offline tool list and the README also name, from this release on, the
+tools the server added after 0.1.8 that no release here had listed (0.1.13's
+code-quality pass, first published in this release):
+
+- **The board's firmware** (2026-11-19): `get_firmware`, `read_firmware_file`,
+  `write_firmware_file`, `get_firmware_pins`, `build_firmware` and
+  `simulate_firmware`. Your agent writes a board's firmware against its real
+  pin map, builds it on HeyPCB, and runs it on a simulated copy of the board
+  (RP2040, RP2350 and AVR boards on HeyPCB's server; STM32 and nRF52840 on
+  Renode; ESP32 and ESP32-C3 on QEMU), reading back the serial output, what
+  it typed to it, each pin's level changes and the LEDs. Builds and runs are
+  free, 60 an hour.
+- **A case for the board** (2026-11-16): `get_product_design`,
+  `get_case_constraints`, `set_part_height`, `set_product_brief`,
+  `generate_enclosure`, `configure_product`, `try_product_script`,
+  `get_product_build`, `list_product_versions` and `restore_product_version`.
+- **Finishing and making the board** (2026-11-16): `run_board_script` and
+  `list_board_scripts` (a Python script of the agent's own, judged before it
+  lands), `redraw_schematic`, `tidy_tracks`, `check_stock` (stock at a build
+  quantity) and `production_pack` (every file to make the board N times).
+- `import_project` (2026-11-29): a board file on the computer an agent runs
+  on, imported as a new project through a ten-minute upload link and one
+  `curl`, for an agent connected to the remote server with no local package.
+- `easyeda_step` (2026-11-07), for HeyPCB for EasyEDA, and `altium_step`,
+  `altium_models` and `altium_update` (2026-11-22 to 2026-12-01), for HeyPCB
+  for Altium.
 
 ## 0.1.13
 

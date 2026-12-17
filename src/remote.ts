@@ -25,6 +25,7 @@ import {
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { asRefusal, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
+import { CallWatch, ReplyWatch, type ReplyLoss } from "./reply-watch.ts";
 import { VERSION } from "./version.ts";
 
 export type Progress = { progress: number; total?: number; message?: string };
@@ -145,8 +146,10 @@ export class Remote {
   private async open(): Promise<Client> {
     if (!(await this.auth.hasCredentials())) throw new RefusalError(this.auth.missing());
     const client = new Client({ name: "heypcb-mcp", version: VERSION }, { capabilities: {} });
+    // A call's reply is watched on its way (reply-watch.ts): a lost one ends the call at once.
+    const replies = new ReplyWatch((url, init) => this.auth.fetch(url, this.withAgent(init)), this.config.callIdleMs);
     const transport = new StreamableHTTPClientTransport(this.config.mcpUrl, {
-      fetch: (url, init) => this.auth.fetch(url, this.withAgent(init)),
+      fetch: replies.fetch,
       requestInit: { headers: { "user-agent": this.config.userAgent } },
     });
     client.onclose = () => {
@@ -233,10 +236,16 @@ export class Remote {
       throw new McpError(ErrorCode.InternalError, `${r.error} ${r.fix}`);
     }
     if (!client.getServerCapabilities()?.prompts) throw new McpError(ErrorCode.InvalidParams, `HeyPCB's server offers no prompts, so there is no prompt named ${name}.`);
+    const watch = new CallWatch();
     try {
-      return await client.getPrompt({ name, ...(args !== undefined ? { arguments: args } : {}) }, { signal, timeout: this.config.callTimeoutMs });
+      return await watch.run(() => client.getPrompt({ name, ...(args !== undefined ? { arguments: args } : {}) }, { signal: watch.signal(signal), timeout: this.config.callTimeoutMs }));
     } catch (err) {
-      if (signal?.aborted || (err instanceof McpError && err.code !== ErrorCode.ConnectionClosed && err.code !== ErrorCode.RequestTimeout)) throw err;
+      if (signal?.aborted) throw err;
+      if (watch.lost) {
+        const r = this.replyLost(`the prompt ${name} was read`, watch.lost, "ask for the prompt again");
+        throw new McpError(ErrorCode.InternalError, `${r.error} ${r.fix}`);
+      }
+      if (err instanceof McpError && err.code !== ErrorCode.ConnectionClosed && err.code !== ErrorCode.RequestTimeout) throw err;
       if (!(err instanceof StreamableHTTPError && typeof err.code === "number" && err.code >= 400 && err.code < 500)) await this.reset();
       const r = this.translate(err);
       throw new McpError(ErrorCode.InternalError, `${r.error} ${r.fix}`);
@@ -258,20 +267,25 @@ export class Remote {
       }
       const meta = { ...(opts.meta ?? {}) };
       delete meta.progressToken;
+      const watch = new CallWatch();
       try {
-        const result = await client.request(
-          { method: "tools/call", params: { name, ...(args !== undefined ? { arguments: args } : {}), ...(Object.keys(meta).length ? { _meta: meta } : {}) } },
-          CallToolResultSchema,
-          {
-            signal: opts.signal,
-            timeout: this.config.callTimeoutMs,
-            resetTimeoutOnProgress: true,
-            onprogress: (p) => opts.onProgress?.(p),
-          }
+        const result = await watch.run(() =>
+          client.request(
+            { method: "tools/call", params: { name, ...(args !== undefined ? { arguments: args } : {}), ...(Object.keys(meta).length ? { _meta: meta } : {}) } },
+            CallToolResultSchema,
+            {
+              signal: watch.signal(opts.signal),
+              timeout: this.config.callTimeoutMs,
+              resetTimeoutOnProgress: true,
+              onprogress: (p) => opts.onProgress?.(p),
+            }
+          )
         );
         return result as CallToolResult;
       } catch (err) {
         if (opts.signal?.aborted) throw err;
+        // Only this call's stream failed: the link stays up for the others, and the next call opens a new connection.
+        if (watch.lost) return refusalResult(this.callFailure(name, args, err, this.replyLost(`${name} ran`, watch.lost)));
         if (err instanceof McpError) {
           if (err.code === ErrorCode.RequestTimeout) {
             return refusalResult(
@@ -300,6 +314,22 @@ export class Remote {
         return refusalResult(this.callFailure(name, args, err));
       }
     }
+  }
+
+  /**
+   * A reply lost on its way (reply-watch.ts), said as what was seen of the
+   * connection. A read may be called again; for a write it is the cause of
+   * `write_outcome_unknown` (callFailure).
+   */
+  private replyLost(during: string, loss: ReplyLoss, again = "call the tool again"): Refusal {
+    const s = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
+    const how = loss.kind === "silent" ? `went silent for ${s(loss.quietMs)}` : loss.kind === "broken" ? `broke (${errorText(loss.error)})` : "closed before the answer came";
+    return refusal(
+      "remote_unreachable",
+      `The connection to HeyPCB's MCP server ${how} while ${during}, so the reply was lost.`,
+      `Check this computer's internet connection, then ${again}.`,
+      { retryable: true }
+    );
   }
 
   /** A dispatched write whose reply was lost may already have changed the board. */

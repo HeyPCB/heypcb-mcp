@@ -29,7 +29,19 @@ export type Config = {
   userAgent: string;
   /** Upstream request budget for one remote tool call (reset by progress). */
   callTimeoutMs: number;
+  /** How long a call's reply may go without a byte before it is taken as lost (`CALL_IDLE_MS`). */
+  callIdleMs: number;
 };
+
+/**
+ * HeyPCB's server speaks at least every 15 s while a call runs (a keepalive
+ * comment on the call's event stream), so 90 s of silence is six beats
+ * missed: the connection is gone. Not shorter, because TCP resends a lost
+ * packet ever more slowly (each wait doubles): a connection back from a
+ * blip of under a minute can take over a minute to deliver its next byte.
+ * Not a setting: no reply that is still coming goes quiet this long.
+ */
+export const CALL_IDLE_MS = 90_000;
 
 export type ConfigResult = { ok: true; config: Config } | { ok: false; refusal: Refusal };
 
@@ -103,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ConfigResult {
       apiKey: key || null,
       userAgent: userAgent(),
       callTimeoutMs: Number.isFinite(timeout) && timeout >= 1000 ? timeout : 10 * 60 * 1000,
+      callIdleMs: CALL_IDLE_MS,
     },
   };
 }

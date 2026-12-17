@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { promises as fsp } from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { configDir, CredentialStore, type StoredAccount } from "../src/credentials.ts";
+import { configDir, CredentialStore, PIDNS, type LockTimes, type StoredAccount } from "../src/credentials.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { tmpDir, sleep } from "./helpers.ts";
 
@@ -91,6 +93,145 @@ test("the lock lets one holder in at a time, and a stale lock is broken", async 
   const t0 = Date.now();
   await store.withLock(async () => {});
   assert.ok(Date.now() - t0 < 2000);
+});
+
+const FAST: LockTimes = { beatMs: 40, staleMs: 200, confirmMs: 150, waitMs: 5_000 };
+
+/** The id of a process that has exited (and been reaped). */
+async function deadPid(): Promise<number> {
+  const p = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await new Promise((r) => p.on("exit", r));
+  return p.pid!;
+}
+
+test("a holder keeps its lock fresh however long it holds it: a waiter is kept out for the whole hold, never for a stale time (#2424)", async () => {
+  const file = path.join(tmpDir(), "credentials.json");
+  const a = new CredentialStore(file, { lockTimes: FAST });
+  const b = new CredentialStore(file, { lockTimes: FAST });
+  const order: string[] = [];
+  let entered!: () => void;
+  const inA = new Promise<void>((r) => (entered = r));
+  const holding = a.withLock(async () => {
+    order.push("a+");
+    entered();
+    await sleep(1_000); // five stale times
+    order.push("a-");
+  });
+  await inA;
+  await b.withLock(async () => {
+    order.push("b+");
+  });
+  await holding;
+  assert.deepEqual(order, ["a+", "a-", "b+"]);
+});
+
+test("a lock whose process has exited is broken at once; one whose process runs but stopped touching it, only after the waiter watched it stay untouched", async () => {
+  const file = path.join(tmpDir(), "credentials.json");
+  const lock = file + ".lock";
+  const store = new CredentialStore(file, { lockTimes: FAST });
+  // A process of this computer that is gone, its lock touched just now.
+  await fsp.writeFile(lock, JSON.stringify({ pid: await deadPid(), host: os.hostname(), pidns: PIDNS, id: "gone" }) + "\n");
+  let t0 = Date.now();
+  await store.withLock(async () => {});
+  assert.ok(Date.now() - t0 < FAST.staleMs, `broken at once (${Date.now() - t0} ms)`);
+
+  // 0.1.8's lock format, of a process that runs (this one), untouched for a while: an old holder that stopped beating.
+  await fsp.writeFile(lock, `${process.pid} ${new Date().toISOString()}\n`);
+  const old = new Date(Date.now() - 10_000);
+  await fsp.utimes(lock, old, old);
+  t0 = Date.now();
+  await store.withLock(async () => {});
+  const waited = Date.now() - t0;
+  assert.ok(waited >= FAST.confirmMs && waited < 2_000, `watched for the confirm time, then broken (${waited} ms)`);
+
+  // Another computer's lock, fresh: waited for, not broken.
+  await fsp.writeFile(lock, JSON.stringify({ pid: 1, host: "another-computer", id: "x" }) + "\n");
+  const short = new CredentialStore(file, { lockTimes: { ...FAST, waitMs: 300 } });
+  const beat = setInterval(() => {
+    const t = new Date();
+    fsp.utimes(lock, t, t).catch(() => {});
+  }, 40);
+  try {
+    await assert.rejects(short.withLock(async () => {}), (e: unknown) => e instanceof RefusalError && e.refusal.code === "credentials_busy" && e.refusal.retryable === true);
+  } finally {
+    clearInterval(beat);
+  }
+  assert.match(await fsp.readFile(lock, "utf8"), /another-computer/, "left alone");
+});
+
+test("a holder whose lock was taken over knows it, and its release leaves the new holder's lock in place", async () => {
+  const file = path.join(tmpDir(), "credentials.json");
+  const lock = file + ".lock";
+  const store = new CredentialStore(file, { lockTimes: FAST });
+  const theirs = JSON.stringify({ pid: process.pid, host: os.hostname(), pidns: PIDNS, id: "the-new-holder" }) + "\n";
+  await store.withLock(async (held) => {
+    assert.equal(await held.held(), true);
+    await fsp.rm(lock);
+    await fsp.writeFile(lock, theirs);
+    assert.equal(await held.held(), false);
+  });
+  assert.equal(await fsp.readFile(lock, "utf8"), theirs);
+});
+
+test("waiters racing to break one dead lock: one of them holds it at a time", async () => {
+  const file = path.join(tmpDir(), "credentials.json");
+  await fsp.writeFile(file + ".lock", JSON.stringify({ pid: await deadPid(), host: os.hostname(), pidns: PIDNS, id: "gone" }) + "\n");
+  const inside: string[] = [];
+  let overlap = false;
+  await Promise.all(
+    ["a", "b", "c", "d", "e"].map((name) =>
+      new CredentialStore(file, { lockTimes: FAST }).withLock(async () => {
+        if (inside.length) overlap = true;
+        inside.push(name);
+        await sleep(30);
+        inside.pop();
+      })
+    )
+  );
+  assert.equal(overlap, false);
+  await assert.rejects(fsp.stat(file + ".lock"), "released");
+  assert.deepEqual((await fsp.readdir(path.dirname(file))).filter((f) => f.endsWith(".break")), [], "the breaking guard is gone");
+});
+
+test("a lock of another PID namespace is never judged by its process id here", async () => {
+  const file = path.join(tmpDir(), "credentials.json");
+  const lock = file + ".lock";
+  // The same computer's name, another namespace's process (a container, a sandboxed app): its pid means nothing here.
+  // It keeps its lock fresh, so only the pid could break it — and here the pid is one that has exited.
+  await fsp.writeFile(lock, JSON.stringify({ pid: await deadPid(), host: os.hostname(), pidns: "pid:[4026531999]", id: "x" }) + "\n");
+  const store = new CredentialStore(file, { lockTimes: { ...FAST, waitMs: 300 } });
+  const beat = setInterval(() => {
+    const t = new Date();
+    fsp.utimes(lock, t, t).catch(() => {});
+  }, 40);
+  try {
+    await assert.rejects(store.withLock(async () => {}), (e: unknown) => e instanceof RefusalError && e.refusal.code === "credentials_busy");
+  } finally {
+    clearInterval(beat);
+  }
+  assert.match(await fsp.readFile(lock, "utf8"), /4026531999/, "left alone");
+});
+
+test("a lock this holder cannot read for a moment is not given up: it keeps beating and is still held", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("POSIX modes, not root");
+  const file = path.join(tmpDir(), "credentials.json");
+  const lock = file + ".lock";
+  const store = new CredentialStore(file, { lockTimes: FAST });
+  await store.withLock(async (held) => {
+    await fsp.chmod(lock, 0o000); // every read now fails EACCES
+    await sleep(FAST.beatMs * 4);
+    await fsp.chmod(lock, 0o600);
+    assert.equal(await held.held(), true);
+  });
+  await assert.rejects(fsp.stat(lock), "released");
+});
+
+test("a renewal marker that is not one reads as two sends long ago, never as none", async () => {
+  const store = new CredentialStore(path.join(tmpDir(), "credentials.json"));
+  await store.put("https://api.heypcb.ai", { ...acc("hpcb_rt_X"), renewal: { sentAt: "yesterday", sends: 1, id: "x" } });
+  const read = await store.account("https://api.heypcb.ai");
+  assert.equal(read?.renewal?.sends, 2);
+  assert.equal(Date.parse(read!.renewal!.sentAt), 0);
 });
 
 test("a live credentials lock is refreshed, so another process does not steal it", async () => {

@@ -10,9 +10,12 @@
  *   package's own sign-in folder) are refused wherever they are reached from.
  *
  * The file itself is written atomically: a fresh temp file created with
- * O_EXCL in the target folder (it can never follow a planted link), then
- * renamed over the final name — a rename replaces a link at that name rather
- * than writing through it.
+ * O_EXCL in the target folder (it can never follow a planted link). With
+ * `overwrite`, it is renamed over the final name — a rename replaces a link
+ * at that name rather than writing through it. Without, it is hard-linked to
+ * the first unused numbered name, or renamed over an empty file claimed with
+ * O_EXCL where the filesystem has no hard links; neither follows a link or
+ * replaces a file another call has just saved.
  */
 import { constants as FS, promises as fsp } from "node:fs";
 import path from "node:path";
@@ -170,16 +173,88 @@ export function safeFileName(raw: string | null | undefined, fallback: string): 
   return name;
 }
 
-/** `name`, or `name-2.ext`, `name-3.ext`… — the first that does not exist in `dir`. */
-export async function freeName(dir: string, name: string): Promise<string> {
+/**
+ * What `link` answers when the folder's filesystem has no hard links, as
+ * opposed to EEXIST (the name is taken): ENOTSUP from exFAT and FAT32 on
+ * macOS (measured), EPERM from Linux's vfat (link(2)), ENOTSUP, EOPNOTSUPP
+ * or ENOSYS from shares and FUSE filesystems, and EISDIR on Windows, libuv's
+ * name for the ERROR_INVALID_FUNCTION such a volume answers (not measured).
+ * Falling back on a code that meant something else costs nothing: the
+ * fallback never replaces a file either.
+ */
+const NO_HARD_LINKS = new Set(["ENOTSUP", "EOPNOTSUPP", "EPERM", "ENOSYS", "EISDIR"]);
+
+const errCode = (err: unknown) => (err as NodeJS.ErrnoException).code ?? "filesystem error";
+
+function publishFailed(dir: string, code: string): RefusalError {
+  return new RefusalError(refusal("export_publish_failed", `Could not save the export in ${dir} (${code}). No existing file was replaced.`, "Pass another folder you can write to as `dir`, then call the tool again."));
+}
+
+/**
+ * What a rename or a remove answers on Windows while a virus scanner or an
+ * indexer holds the file for a moment; npm's graceful-fs retries the same
+ * codes. Four retries, 750 ms in all, before the error stands.
+ */
+const BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
+
+async function retryBusy<T>(op: () => Promise<T>): Promise<T> {
+  for (let wait = 50; ; wait *= 2) {
+    try {
+      return await op();
+    } catch (err) {
+      if (wait > 400 || !BUSY.has(errCode(err))) throw err;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/**
+ * Publish the finished file `tmp` as `name`, or `name-2.ext`, `name-3.ext`…:
+ * the first name nobody holds at the moment of publication, so two calls
+ * saving the same name at once each keep their own file. A hard link claims
+ * the name and its contents in one step. Where the filesystem has no hard
+ * links (exFAT, FAT32, many shares), an exclusive create claims the name as
+ * an empty file and the rename then puts the contents over that claim; a
+ * process killed between the two leaves that empty file, never part of an
+ * export.
+ */
+async function publishNew(dir: string, name: string, tmp: string, bytes: number): Promise<{ path: string; cleanupWarning?: string }> {
   const ext = path.extname(name);
   const base = name.slice(0, name.length - ext.length);
+  let linkable = true;
   for (let i = 1; i < 1000; i++) {
-    const candidate = i === 1 ? name : `${base}-${i}${ext}`;
+    const candidate = path.join(dir, i === 1 ? name : `${base}-${i}${ext}`);
+    if (linkable) {
+      try {
+        await fsp.link(tmp, candidate);
+        return await retryBusy(() => fsp.rm(tmp)).then(
+          () => ({ path: candidate }),
+          () => ({ path: candidate, cleanupWarning: `The export was saved successfully, but its temporary hard link could not be removed: ${tmp}` })
+        );
+      } catch (err) {
+        const code = errCode(err);
+        if (code === "EEXIST") continue;
+        if (!NO_HARD_LINKS.has(code)) throw publishFailed(dir, code);
+        linkable = false;
+      }
+    }
     try {
-      await fsp.lstat(path.join(dir, candidate));
-    } catch {
-      return candidate;
+      // The claim: an exclusive create fails while anything, even a link, holds the name.
+      await (await fsp.open(candidate, "wx")).close();
+    } catch (err) {
+      if (errCode(err) === "EEXIST") continue;
+      throw publishFailed(dir, errCode(err));
+    }
+    try {
+      await retryBusy(() => fsp.rename(tmp, candidate));
+      return { path: candidate };
+    } catch (err) {
+      const [left, now] = await Promise.all([fsp.lstat(tmp).catch(() => null), fsp.lstat(candidate).catch(() => null)]);
+      // A rename on a share can land and still answer an error: the temp file gone and the export's bytes at the name is a save.
+      if (!left && now?.isFile() && now.size === bytes) return { path: candidate };
+      // Give the name back while the export is still in the temp file and the name still holds the empty claim.
+      if (left && now?.size === 0) await fsp.rm(candidate, { force: true }).catch(() => {});
+      throw publishFailed(dir, errCode(err));
     }
   }
   throw new RefusalError(refusal("too_many_copies", `${dir} already holds 999 copies of ${name}.`, "Pass `overwrite: true`, or another folder as `dir`."));
@@ -187,13 +262,17 @@ export async function freeName(dir: string, name: string): Promise<string> {
 
 /**
  * Write a stream to `dir/name` atomically. Returns the final path and size.
- * The temp file is removed on any failure.
+ * With overwrite false, publish under the first unused numbered name
+ * (`publishNew`). A cleanup failure after publication returns success with a
+ * warning: the completed destination already exists and must not be
+ * reported as lost.
  */
-export async function writeAtomic(dir: string, name: string, chunks: AsyncIterable<Uint8Array>): Promise<{ path: string; bytes: number }> {
-  const finalPath = path.join(dir, name);
+export async function writeAtomic(dir: string, name: string, chunks: AsyncIterable<Uint8Array>, overwrite = true): Promise<{ path: string; bytes: number; cleanupWarning?: string }> {
+  let finalPath = path.join(dir, name);
+  let cleanupWarning: string | undefined;
   try {
     const st = await fsp.lstat(finalPath);
-    if (st.isDirectory()) throw new RefusalError(refusal("not_a_folder", `${finalPath} is a folder.`, "Pass another folder as `dir`, or remove that folder."));
+    if (overwrite && st.isDirectory()) throw new RefusalError(refusal("not_a_folder", `${finalPath} is a folder.`, "Pass another folder as `dir`, or remove that folder."));
   } catch (err) {
     if (err instanceof RefusalError) throw err;
   }
@@ -207,7 +286,8 @@ export async function writeAtomic(dir: string, name: string, chunks: AsyncIterab
     }
     await fh.sync();
     await fh.close();
-    await fsp.rename(tmp, finalPath);
+    if (overwrite) await fsp.rename(tmp, finalPath);
+    else ({ path: finalPath, cleanupWarning } = await publishNew(dir, name, tmp, bytes));
     const dirHandle = await fsp.open(dir, "r").catch(() => null);
     if (dirHandle) {
       await dirHandle.sync().catch(() => {});
@@ -218,7 +298,7 @@ export async function writeAtomic(dir: string, name: string, chunks: AsyncIterab
     await fsp.rm(tmp, { force: true });
     throw err;
   }
-  return { path: finalPath, bytes };
+  return { path: finalPath, bytes, ...(cleanupWarning ? { cleanupWarning } : {}) };
 }
 
 /**

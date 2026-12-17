@@ -223,9 +223,11 @@ test("refusals send nothing: an empty or missing path, a schematic or other file
   assert.equal((await code({})).code, "bad_path");
   assert.equal((await code({ path: path.join(home, "nowhere", "lamp.PcbDoc") })).code, "not_found");
 
+  // A sheet of a project whose board is here is refused toward that board: Altium sheets go up only with no board
+  // here (upload-sheets.test.ts; merged with HeyPCB's own line 2026-12-13).
   const sheet = await code({ path: path.join(altium, "lamp.SchDoc") });
-  assert.equal(sheet.code, "unsupported_file_type");
-  assert.match(sheet.error, /Altium schematic/);
+  assert.equal(sheet.code, "altium_schematic_only");
+  assert.match(sheet.error, /lamp\.SchDoc is a sheet of lamp\.PrjPcb/);
   assert.match(sheet.fix, /\.PcbDoc/);
   const notes = path.join(home, "notes.txt");
   await fsp.writeFile(notes, "not a board");
@@ -253,9 +255,11 @@ test("refusals send nothing: an empty or missing path, a schematic or other file
   const prj = path.join(altium, "lamp.PrjPcb");
   const listed = await fsp.readFile(prj, "latin1");
   await fsp.writeFile(prj, listed.replace("DocumentPath=lamp.PcbDoc\r\n", ""), "latin1");
+  // With no board listed, the project's sheets go up (merged with HeyPCB's own line 2026-12-13, upload-sheets.test.ts);
+  // one it lists is not here, so nothing goes, and the refusal names it.
   const sheetsOnly = await code({ path: altium });
-  assert.equal(sheetsOnly.code, "no_board");
-  assert.match(sheetsOnly.fix, /\.PcbDoc/);
+  assert.equal(sheetsOnly.code, "import_incomplete_schematic");
+  assert.match(sheetsOnly.error, /missing\.SchDoc/);
   await fsp.writeFile(prj, listed.replace("DocumentPath=lamp.SchDoc", "DocumentPath=..\\..\\elsewhere\\lamp.SchDoc"), "latin1");
   assert.equal((await code({ path: altium })).code, "unsafe_path", "a listed sheet outside the folder refuses the whole upload");
   await fsp.writeFile(prj, listed, "latin1");

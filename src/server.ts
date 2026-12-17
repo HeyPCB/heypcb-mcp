@@ -29,14 +29,16 @@ import type { InstallResult } from "./library.ts";
 import { callLocalTool, LOCAL_TOOL_NAMES, LOCAL_TOOLS, projectId } from "./local-tools.ts";
 import { RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { agentHeader, Remote, type Progress } from "./remote.ts";
+import { callSerialTool, SerialPorts, SERIAL_TOOL_NAMES, SERIAL_TOOLS } from "./serial.ts";
 import { VERSION } from "./version.ts";
 import { FileApi, NEW_SUFFIX, pull, push, Workspace, WORKSPACE_DIR, Workspaces, type PullResult, type PushResult } from "./workspace.ts";
 
 const LOCAL_NOTE =
   "This is HeyPCB's local MCP server (@heypcb/mcp). To work on a KiCad project on this computer, call open_kicad_project with its folder first and use the `project` id it returns: " +
   "every HeyPCB tool then keeps that folder in sync (your edits go up before a call, HeyPCB's come back after it, with backups). " +
-  "It also adds upload_project (a one-off copy on HeyPCB of a KiCad project, or of an Altium, Eagle or EasyEDA board, which HeyPCB converts), save_export (HeyPCB's files to a folder here), " +
+  "It also adds upload_project (a one-off copy on HeyPCB of a KiCad project, of an Altium .PcbDoc, Eagle .brd or EasyEDA .json / .epro board here, sent as it is, or of Altium .SchDoc sheets with no board: use it rather than import_project's curl), save_export (HeyPCB's files to a folder here), " +
   "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free), restore_local and unbind_kicad_project (stop syncing a folder). " +
+  "serial_list_ports, serial_open, serial_read, serial_write and serial_close talk to a real board on a serial port here (macOS and Linux): nothing of it passes through HeyPCB. " +
   "A tool that answers ok:false explains itself in `error` and says what to do in `fix`.";
 
 /** Tools whose result names the parts it put on the board, to install locally. */
@@ -52,6 +54,7 @@ export type ServeOptions = {
   /** The most this server process may spend (--max-spend); null for no cap. */
   maxSpend?: number | null;
   /** Test seams. */
+  serial?: SerialPorts;
   home?: string;
   cwd?: string;
   auth?: Auth;
@@ -122,6 +125,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   const auth = config ? (opts.auth ?? new Auth(config, opts.store)) : null;
   const remote = config && auth ? new Remote(config, auth) : null;
   const spend = new Spend(opts.maxSpend ?? null);
+  // This session's serial ports (serial.ts): open until serial_close, or until this server stops.
+  const serial = opts.serial ?? new SerialPorts();
   const workspaces = config ? new Workspaces(path.join(opts.store.dir, "workspaces.json"), config.apiBase) : null;
   const api = config && auth ? new FileApi({ config, auth }) : null;
 
@@ -140,8 +145,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   let initialized = false;
   let advertised = "";
   const toolList = (): Tool[] => {
-    const remoteTools = (remote?.tools ?? OFFLINE_CATALOG).filter((t) => !LOCAL_TOOL_NAMES.has(t.name));
-    return [...remoteTools, ...LOCAL_TOOLS];
+    const remoteTools = (remote?.tools ?? OFFLINE_CATALOG).filter((t) => !LOCAL_TOOL_NAMES.has(t.name) && !SERIAL_TOOL_NAMES.has(t.name));
+    return [...remoteTools, ...LOCAL_TOOLS, ...SERIAL_TOOLS];
   };
   const notifyIfChanged = () => {
     const now = JSON.stringify(toolList());
@@ -184,6 +189,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   server.setRequestHandler(CallToolRequestSchema, async (req, extra): Promise<CallToolResult> => {
     const { name } = req.params;
     const args = req.params.arguments as Record<string, unknown> | undefined;
+    // A board on this computer's serial port: no HeyPCB sign-in, no configuration, nothing sent anywhere.
+    if (SERIAL_TOOL_NAMES.has(name)) return callSerialTool(serial, name, args, extra.signal);
     if (!config || !auth || !remote || !workspaces || !api) return refusalResult(opts.configRefusal!);
     if (LOCAL_TOOL_NAMES.has(name)) return callLocalTool({ config, auth, workspaces, home: opts.home, cwd: opts.cwd }, name, args, extra.signal);
     const token = req.params._meta?.progressToken;
@@ -271,6 +278,9 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     remote,
     spend,
     close: async () => {
+      // A renewal in flight writes its answer first: stopping mid-request leaves a token the server may have spent (#2424).
+      await auth?.settle();
+      await serial.closeAll();
       await remote?.close();
       await server.close();
     },

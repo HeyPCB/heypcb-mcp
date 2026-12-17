@@ -11,16 +11,110 @@
  * A refresh is single-flight inside the process AND across processes (the
  * file lock): the server treats a rotated refresh token presented again as
  * theft and ends the whole sign-in.
+ *
+ * A renewal whose answer was never read is not replayed blindly (#2424). The
+ * house rule is never to auto-replay a timed-out non-idempotent request. A
+ * refresh is the one request the server makes safe to present once more:
+ * contract amendment A9 re-rotates a spent refresh token presented again
+ * within 120 s of its rotation, ONCE, for exactly this client, and treats any
+ * other second use as theft. So the store records each send before it goes
+ * (`StoredAccount.renewal`), and is read back before each decision. A send
+ * that may have reached the server and came back with no answer is sent that
+ * one more time, inside the window. The server refuses a refresh unrotated
+ * once it has held it 20 s, so the first send can never overtake its own
+ * re-send after this client's 30 s timeout. A token that cannot be sent again
+ * safely — its one re-send spent, or the window gone by — ends the sign-in
+ * here and on the server as this client's own sign-out, never as a reuse.
  */
 import os from "node:os";
+import { randomBytes } from "node:crypto";
 import { CLIENT_ID, SCOPES, settingsKeysUrl, type Config } from "./config.ts";
-import { CredentialStore, type StoredAccount } from "./credentials.ts";
+import { CredentialStore, type HeldLock, type StoredAccount } from "./credentials.ts";
 import { refusal, RefusalError, type Refusal } from "./refusal.ts";
 
 export type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 /** Seconds of slack before an access token's own end: renew a little early. */
 const EARLY_S = 60;
+
+/** The token request's own timeout. */
+export const TOKEN_TIMEOUT_MS = 30_000;
+/**
+ * A renewal whose answer was lost is sent again only this soon after its
+ * first send: the server re-rotates within 120 s of the rotation, and the
+ * margin covers the re-send's own trip.
+ */
+export const RESEND_WITHIN_MS = 90_000;
+/** The pause before that one re-send. */
+export const RESEND_PAUSE_MS = 2_000;
+/** How long a stopping process waits for a renewal in flight (`Auth.settle`). */
+export const SETTLE_MS = 12_000;
+/** The rotation and its one re-rotation: the most sends of one refresh token that may reach the server. */
+const MAX_SENDS = 2;
+
+/**
+ * Failures that happen before a byte of the request leaves this computer,
+ * wherever they are raised: no address (the name lookup), undici's own
+ * connect timeout, a certificate refused during the TLS handshake (no request
+ * byte is sent before the handshake completes).
+ */
+const NOT_SENT_CODES = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EAI_FAIL",
+  "EAI_NONAME",
+  "EAI_NODATA",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "EPROTO",
+]);
+/**
+ * Failures that are before the request only when the `connect` system call
+ * raised them: refused, no route, the connect timing out. The same codes on
+ * an open connection — a reused keep-alive socket, a network change
+ * mid-request — can come after the request was delivered.
+ */
+const NOT_SENT_ON_CONNECT = new Set(["ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN", "EHOSTDOWN", "EADDRNOTAVAIL", "ETIMEDOUT"]);
+/** Node's words for a connection reset during the TLS handshake. */
+const RESET_IN_HANDSHAKE = /before secure TLS connection was established/;
+
+/** One failure's own code says it happened before the request left. */
+function unsentByCode(e: { code: string; syscall?: unknown; message?: unknown }): boolean {
+  if (NOT_SENT_CODES.has(e.code) || e.code.startsWith("ERR_SSL_") || e.code.startsWith("ERR_TLS_")) return true;
+  if (NOT_SENT_ON_CONNECT.has(e.code)) return e.syscall === "connect";
+  return e.code === "ECONNRESET" && typeof e.message === "string" && RESET_IN_HANDSHAKE.test(e.message);
+}
+
+/**
+ * 5xx answers that say the server did not do the work: 503 (the token
+ * endpoint's own answer when its records or rate limits cannot be reached,
+ * and a host with no instance up), and Cloudflare's "the origin was never
+ * reached" (521 down, 522 connect timeout, 523 unreachable, 525/526 TLS).
+ * Every other 5xx — 500, a gateway's 502 or 504, Cloudflare's 520 and 524 —
+ * may come after the server rotated.
+ */
+const NOT_DONE_STATUSES = new Set([503, 521, 522, 523, 525, 526]);
+
+/**
+ * Whether a request that threw may have reached the server. Only a failure
+ * whose own code places it before the request left is "no"; our own timeout,
+ * a connection dropped mid-request, an unknown failure are all "maybe". The
+ * fetch's TypeError is judged by its cause, and an AggregateError (every
+ * address tried in turn) by all of its attempts.
+ */
+export function mayHaveReached(err: unknown, depth = 0): boolean {
+  if (!err || typeof err !== "object" || depth > 4) return true;
+  const e = err as { code?: unknown; syscall?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+  if (Array.isArray(e.errors) && e.errors.length > 0) return e.errors.some((x) => mayHaveReached(x, depth + 1));
+  if (typeof e.code === "string") return !unsentByCode({ code: e.code, syscall: e.syscall, message: e.message });
+  return e.cause === undefined ? true : mayHaveReached(e.cause, depth + 1);
+}
 
 export function signInFix(config: Pick<Config, "webBase">): string {
   return (
@@ -58,6 +152,15 @@ export function authUnavailable(detail: string): Refusal {
   });
 }
 
+/** The sign-in ended here because a renewal's answer was lost and its token could not be sent again safely. */
+export function renewalLost(config: Pick<Config, "webBase">, detail: string): Refusal {
+  return refusal(
+    "signed_out",
+    `Your HeyPCB sign-in on this computer had to end: renewing it got no answer (${detail}), so the server may already have used up its token, and sending that token again would have ended the sign-in as a stolen one.`,
+    signInFix(config)
+  );
+}
+
 function fresh(acc: StoredAccount, now: number): boolean {
   if (!acc.accessToken || !acc.accessTokenExpiresAt) return false;
   const end = Date.parse(acc.accessTokenExpiresAt);
@@ -71,6 +174,7 @@ function isTokenAnswer(v: unknown): v is TokenAnswer {
   return !!t && typeof t.access_token === "string" && typeof t.refresh_token === "string" && typeof t.expires_in === "number";
 }
 
+/** A fresh account from a token answer: no `renewal`, since the answer was read. */
 export function accountFromTokens(t: TokenAnswer, now: number, prev?: Partial<StoredAccount>): StoredAccount {
   return {
     clientId: CLIENT_ID,
@@ -89,7 +193,7 @@ export async function postForm(
   config: Pick<Config, "apiBase" | "userAgent">,
   pathname: string,
   form: Record<string, string>,
-  timeoutMs = 30_000
+  timeoutMs = TOKEN_TIMEOUT_MS
 ): Promise<{ status: number; body: Record<string, unknown> }> {
   const res = await fetchImpl(config.apiBase + pathname, {
     method: "POST",
@@ -103,20 +207,56 @@ export async function postForm(
 
 export type AuthState = { kind: "api_key" } | { kind: "stored"; email: string | null; scope: string } | { kind: "none" };
 
+export type AuthOptions = {
+  fetch?: FetchLike;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  /** The token request's timeout (default TOKEN_TIMEOUT_MS). */
+  tokenTimeoutMs?: number;
+};
+
+/** How one send of a refresh token came back. */
+type Sent =
+  | { kind: "answer"; status: number; body: Record<string, unknown> }
+  /** Certainly never reached the server: the token is unspent. */
+  | { kind: "unsent"; detail: string }
+  /** May have reached the server, and no answer was read: the token may be spent. */
+  | { kind: "lost"; detail: string };
+
 export class Auth {
   readonly config: Config;
   readonly store: CredentialStore;
   private readonly fetchImpl: FetchLike;
   private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly tokenTimeoutMs: number;
   private inflight: Promise<string> | null = null;
   /** This process saw the server end the stored sign-in (so "signed out", not "never signed in"). */
   private ended = false;
 
-  constructor(config: Config, store: CredentialStore, opts: { fetch?: FetchLike; now?: () => number } = {}) {
+  constructor(config: Config, store: CredentialStore, opts: AuthOptions = {}) {
     this.config = config;
     this.store = store;
     this.fetchImpl = opts.fetch ?? ((input, init) => fetch(input, init));
     this.now = opts.now ?? Date.now;
+    this.sleep = opts.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+    this.tokenTimeoutMs = opts.tokenTimeoutMs ?? TOKEN_TIMEOUT_MS;
+  }
+
+  /**
+   * Wait (at most `maxMs`) for a renewal in flight to finish, so a process
+   * that is stopping writes the answer it was waiting for instead of
+   * leaving a spent token behind. The default outlasts undici's 10 s connect
+   * timeout: a renewal still connecting when the process stops ends as
+   * "never sent" and its mark is undone, rather than leaving a mark for a
+   * token that never left. Never throws.
+   */
+  async settle(maxMs = SETTLE_MS): Promise<void> {
+    const pending = this.inflight;
+    if (!pending) return;
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([pending.then(() => {}, () => {}), new Promise<void>((r) => (timer = setTimeout(r, maxMs)))]);
+    clearTimeout(timer);
   }
 
   async state(): Promise<AuthState> {
@@ -174,41 +314,124 @@ export class Auth {
   private rotate(rejected: string | null): Promise<string> {
     if (this.inflight) return this.inflight;
     this.inflight = this.store
-      .withLock(async () => {
-        // Re-read under the lock: another process may have rotated already.
-        const acc = await this.store.account(this.config.apiBase);
-        if (!acc) throw new RefusalError(signedOut(this.config));
-        if (acc.accessToken && acc.accessToken !== rejected && fresh(acc, this.now())) return acc.accessToken;
-        let answer: { status: number; body: Record<string, unknown> };
-        try {
-          answer = await postForm(this.fetchImpl, this.config, "/oauth/token", {
-            grant_type: "refresh_token",
-            refresh_token: acc.refreshToken,
-            client_id: acc.clientId,
-          });
-        } catch (err) {
-          throw new RefusalError(authUnavailable((err as Error).message || "network error"));
-        }
-        if (answer.status === 200 && isTokenAnswer(answer.body)) {
-          const next = accountFromTokens(answer.body, this.now(), acc);
-          await this.store.put(this.config.apiBase, next);
-          return next.accessToken!;
-        }
-        const error = typeof answer.body.error === "string" ? answer.body.error : "";
-        if (answer.status === 400 || answer.status === 401) {
-          if (error === "invalid_grant" || error === "invalid_client" || error === "access_denied") {
-            // The sign-in is over on the server: forget it here too (we hold the lock, and this is the token we presented).
-            await this.store.put(this.config.apiBase, null);
-            this.ended = true;
-            throw new RefusalError(signedOut(this.config));
-          }
-        }
-        throw new RefusalError(authUnavailable(`the token endpoint answered ${answer.status}${error ? ` ${error}` : ""}`));
-      })
+      .withLock((lock) => this.rotateLocked(rejected, lock))
       .finally(() => {
         this.inflight = null;
       });
     return this.inflight;
+  }
+
+  /**
+   * One renewal under the lock. Each pass re-reads the file (another process
+   * may have rotated, or left a send unanswered), decides whether the stored
+   * refresh token may be sent, marks the send, sends, and settles what came
+   * back. A lost answer loops once, to the re-send; nothing else loops.
+   */
+  private async rotateLocked(rejected: string | null, lock: HeldLock): Promise<string> {
+    const base = this.config.apiBase;
+    for (;;) {
+      const acc = await this.store.account(base);
+      if (!acc) throw new RefusalError(signedOut(this.config));
+      if (acc.accessToken && acc.accessToken !== rejected && fresh(acc, this.now())) return acc.accessToken;
+
+      const prior = acc.renewal;
+      if (prior && (prior.sends >= MAX_SENDS || this.now() - Date.parse(prior.sentAt) > RESEND_WITHIN_MS)) {
+        const why = prior.sends >= MAX_SENDS ? "twice, the second time inside the server's re-send window" : "and the server's window for sending it again has passed";
+        return this.abandon(acc, why);
+      }
+      const id = randomBytes(9).toString("hex");
+      const marked: StoredAccount = { ...acc, renewal: { sentAt: prior?.sentAt ?? new Date(this.now()).toISOString(), sends: (prior?.sends ?? 0) + 1, id } };
+      await this.store.put(base, marked);
+      // The lock was taken over while this process was stopped (never in normal running): send nothing.
+      if (!(await lock.held())) {
+        await this.putIfUnchanged(marked, acc);
+        throw new RefusalError(
+          refusal("credentials_busy", "Another HeyPCB process on this computer took over the sign-in file.", "Call the tool again in a few seconds.", { retryable: true })
+        );
+      }
+
+      const sent = await this.send(acc);
+      if (sent.kind === "unsent" || (sent.kind === "answer" && NOT_DONE_STATUSES.has(sent.status))) {
+        // Certainly not rotated: the token is as it was, and so is the file.
+        await this.putIfUnchanged(marked, acc);
+        const error = sent.kind === "answer" && typeof sent.body.error === "string" ? ` ${sent.body.error}` : "";
+        throw new RefusalError(authUnavailable(sent.kind === "unsent" ? sent.detail : `the token endpoint answered ${sent.status}${error}`));
+      }
+      if (sent.kind === "lost" || sent.status >= 500 || (sent.status === 200 && !isTokenAnswer(sent.body))) {
+        // The server may have rotated: the marker stays. Re-read, pause, and the next pass sends once more inside the window, or ends the sign-in.
+        const detail = sent.kind === "lost" ? sent.detail : `the token endpoint answered ${sent.status} with no tokens`;
+        process.stderr.write(`[heypcb-mcp] renewing the sign-in got no answer (${detail}); send ${marked.renewal!.sends} of ${MAX_SENDS}.\n`);
+        if (marked.renewal!.sends >= MAX_SENDS) return this.abandon(marked, `twice: ${detail}`);
+        await this.sleep(RESEND_PAUSE_MS);
+        continue;
+      }
+      if (sent.status === 200 && isTokenAnswer(sent.body)) {
+        const next = accountFromTokens(sent.body, this.now(), acc);
+        if (!(await this.putIfUnchanged(marked, next))) {
+          // Another process sent this token again after us; its answer is the one the server kept. Ours still opens this call.
+          process.stderr.write("[heypcb-mcp] another process renewed the sign-in meanwhile; keeping its tokens.\n");
+        }
+        return next.accessToken!;
+      }
+      const error = typeof sent.body.error === "string" ? sent.body.error : "";
+      if ((sent.status === 400 || sent.status === 401) && (error === "invalid_grant" || error === "invalid_client" || error === "access_denied")) {
+        // The sign-in is over on the server: forget it here too, unless the file has moved on to another token meanwhile.
+        const cur = await this.store.account(base);
+        if (cur && cur.refreshToken === acc.refreshToken) await this.store.put(base, null);
+        this.ended = true;
+        throw new RefusalError(signedOut(this.config));
+      }
+      // Any other 4xx (a rate limit, a refused parameter) is answered before the server rotates anything: the token is unspent.
+      await this.putIfUnchanged(marked, acc);
+      throw new RefusalError(authUnavailable(`the token endpoint answered ${sent.status}${error ? ` ${error}` : ""}`));
+    }
+  }
+
+  /** Send the stored refresh token once. Never throws. */
+  private async send(acc: StoredAccount): Promise<Sent> {
+    try {
+      const answer = await postForm(
+        this.fetchImpl,
+        this.config,
+        "/oauth/token",
+        { grant_type: "refresh_token", refresh_token: acc.refreshToken, client_id: acc.clientId },
+        this.tokenTimeoutMs
+      );
+      return { kind: "answer", ...answer };
+    } catch (err) {
+      const detail = describeFailure(err);
+      return mayHaveReached(err) ? { kind: "lost", detail } : { kind: "unsent", detail };
+    }
+  }
+
+  /**
+   * Write `next` only if the file still holds `expected`'s refresh token and
+   * send (another process's later send, or its rotation, wins). Whether it
+   * was written.
+   */
+  private async putIfUnchanged(expected: StoredAccount, next: StoredAccount): Promise<boolean> {
+    const cur = await this.store.account(this.config.apiBase);
+    if (!cur || cur.refreshToken !== expected.refreshToken || cur.renewal?.id !== expected.renewal?.id) return false;
+    await this.store.put(this.config.apiBase, next);
+    return true;
+  }
+
+  /**
+   * The stored refresh token cannot be sent again safely: end the sign-in as
+   * this client's own sign-out (RFC 7009; the server records `client`, not
+   * `refresh_reuse`), forget it here, and say why. The revoke is best effort.
+   */
+  private async abandon(acc: StoredAccount, why: string): Promise<never> {
+    try {
+      await postForm(this.fetchImpl, this.config, "/oauth/revoke", { token: acc.refreshToken, token_type_hint: "refresh_token", client_id: acc.clientId }, 10_000);
+    } catch {
+      /* the local copy goes whatever the server said */
+    }
+    const cur = await this.store.account(this.config.apiBase);
+    if (cur && cur.refreshToken === acc.refreshToken) await this.store.put(this.config.apiBase, null);
+    this.ended = true;
+    process.stderr.write(`[heypcb-mcp] the sign-in was ended: a renewal got no answer ${why}.\n`);
+    throw new RefusalError(renewalLost(this.config, `sent ${why}`));
   }
 
   /**
@@ -233,6 +456,15 @@ export class Auth {
     }
     return again;
   }
+}
+
+/** A failed request in a few words: its message and, when there is one, the code under it. */
+function describeFailure(err: unknown): string {
+  const e = err as { name?: unknown; message?: unknown; cause?: { code?: unknown } } | null;
+  if (e && e.name === "TimeoutError") return "no answer in time";
+  const message = typeof e?.message === "string" && e.message ? e.message : "network failure";
+  const code = typeof e?.cause?.code === "string" ? e.cause.code : null;
+  return code && !message.includes(code) ? `${message}: ${code}` : message;
 }
 
 async function refusalCode(res: Response): Promise<string | null> {

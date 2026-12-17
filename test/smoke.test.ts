@@ -10,6 +10,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
+import { SERIAL_TOOLS } from "../src/serial.ts";
 import { FAKE_TOOLS, startFakeHeypcb } from "./fake-heypcb.ts";
 import { FIXTURES, TEST_KEY, tmpDir } from "./helpers.ts";
 
@@ -33,7 +34,7 @@ test("dist/cli.js serves the remote tools and the local ones over stdio", { skip
   const client = await run({ HEYPCB_MCP_URL: fake.mcpUrl, HEYPCB_API_KEY: TEST_KEY });
   assert.equal(client.getServerVersion()?.name, "heypcb");
   const names = (await client.listTools()).tools.map((t) => t.name);
-  assert.deepEqual(names, [...FAKE_TOOLS, ...LOCAL_TOOLS].map((t) => t.name));
+  assert.deepEqual(names, [...FAKE_TOOLS, ...LOCAL_TOOLS, ...SERIAL_TOOLS].map((t) => t.name));
   const who = await client.callTool({ name: "whoami", arguments: {} });
   assert.equal(who.isError, undefined);
   const res = await client.callTool({ name: "echo", arguments: { text: "from the bundle" } });

@@ -346,7 +346,18 @@ export async function locateProject(input: string, home: string = os.homedir()):
     const lower = abs.toLowerCase();
     const ext = PROJECT_EXTS.find((e) => lower.endsWith(e));
     if (!ext) {
-      throw new RefusalError(refusal("not_kicad", `${tilde(abs)} is not a KiCad project file.`, "Pass the project's folder, or its .kicad_pro, .kicad_pcb or .kicad_sch file."));
+      const foreign = /\.(?:pcbdoc|prjpcb|brd|json|epro2?)$/i.test(lower);
+      throw new RefusalError(
+        refusal(
+          "not_kicad",
+          `${tilde(abs)} is not a KiCad project file.`,
+          foreign
+            ? "This tool works on a KiCad project. To bring a board from Altium, Eagle or EasyEDA into HeyPCB as a new project, call upload_project with this path."
+            : /\.schdoc$/i.test(lower)
+              ? "This tool works on a KiCad project. To bring this sheet's Altium project into HeyPCB as a new project, call upload_project with its board (.PcbDoc) when that is on this computer, or else with this path: its sheets come in over a new blank board."
+              : "Pass the project's folder, or its .kicad_pro, .kicad_pcb or .kicad_sch file."
+        )
+      );
     }
     return { root: path.dirname(abs), stem: path.basename(abs).slice(0, -ext.length) };
   }

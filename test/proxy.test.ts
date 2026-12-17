@@ -14,6 +14,7 @@ import { CredentialStore } from "../src/credentials.ts";
 import { startServer, type Running } from "../src/server.ts";
 import { agentHeader } from "../src/remote.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
+import { SERIAL_TOOLS } from "../src/serial.ts";
 import { OFFLINE_CATALOG } from "../src/catalog.ts";
 import { FAKE_PROMPTS, FAKE_TOOLS, REFUSAL, startFakeHeypcb, type Fake, type FakeOptions } from "./fake-heypcb.ts";
 import { configFor, TEST_KEY, tmpDir, until } from "./helpers.ts";
@@ -56,7 +57,7 @@ test("lists the remote tools 1:1 (names, schemas, descriptions) and adds the loc
   }
   assert.deepEqual(
     tools.map((t) => t.name),
-    [...FAKE_TOOLS.map((t) => t.name), ...LOCAL_TOOLS.map((t) => t.name)]
+    [...FAKE_TOOLS.map((t) => t.name), ...LOCAL_TOOLS.map((t) => t.name), ...SERIAL_TOOLS.map((t) => t.name)]
   );
   const instructions = client.getInstructions() ?? "";
   assert.match(instructions, /Fake HeyPCB remote: use echo\./, "the remote server's instructions are passed on");
@@ -208,7 +209,7 @@ test("without credentials: the offline names plus the local tools, and every too
   const { tools } = await client.listTools();
   assert.deepEqual(
     tools.map((t) => t.name),
-    [...OFFLINE_CATALOG.map((t) => t.name), ...LOCAL_TOOLS.map((t) => t.name)]
+    [...OFFLINE_CATALOG.map((t) => t.name), ...LOCAL_TOOLS.map((t) => t.name), ...SERIAL_TOOLS.map((t) => t.name)]
   );
   for (const name of ["build_board", "whoami", "upload_project", "upload_kicad_project", "save_export"]) {
     const res = await client.callTool({ name, arguments: name === "save_export" ? { project: "p1", kind: "bom", dir: "~/x" } : name.startsWith("upload_") ? { path: "~/x" } : {} });

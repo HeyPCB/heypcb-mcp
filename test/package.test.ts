@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { VERSION } from "../src/version.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
+import { SERIAL_TOOLS } from "../src/serial.ts";
 import { OFFLINE_CATALOG } from "../src/catalog.ts";
 
 const root = process.cwd();
@@ -98,7 +99,7 @@ test("the public repository's CI tests every pull request and is the one publish
 
 test("the README names every local tool and the one-line installs", () => {
   const readme = readFileSync(path.join(root, "README.md"), "utf8");
-  for (const t of LOCAL_TOOLS) assert.ok(readme.includes(t.name), t.name);
+  for (const t of [...LOCAL_TOOLS, ...SERIAL_TOOLS]) assert.ok(readme.includes(t.name), t.name);
   assert.ok(readme.includes("claude mcp add --transport http heypcb https://api.heypcb.ai/mcp"));
   assert.ok(readme.includes("claude mcp add heypcb -- npx -y @heypcb/mcp"));
 });
@@ -108,7 +109,10 @@ test("the README's tool list is the remote server's: one row for every tool the 
   const start = readme.indexOf("\n## Tools\n");
   const end = readme.indexOf("\n## The local server");
   assert.ok(start >= 0 && end > start, "the README has a Tools section, then the local server's");
-  const rows = Object.fromEntries([...readme.slice(start, end).matchAll(/^\| `([a-z_]+)` \| (.*) \|$/gm)].map((m) => [m[1], m[2]]));
+  const found = [...readme.slice(start, end).matchAll(/^\| `([a-z_]+)` \| (.*) \|$/gm)];
+  // One row each: a second row for a tool, in other words, would hide behind fromEntries below (the last row wins).
+  assert.deepEqual(found.map((m) => m[1]).filter((name, i, names) => names.indexOf(name) !== i), [], "tools with more than one row");
+  const rows = Object.fromEntries(found.map((m) => [m[1], m[2]]));
   // The catalog's one-line summary, without what it adds while HeyPCB is not connected.
   const summaries = Object.fromEntries(OFFLINE_CATALOG.map((t) => [t.name, String(t.description).split(" (HeyPCB is not connected yet")[0]]));
   assert.deepEqual(Object.keys(rows).sort(), Object.keys(summaries).sort());

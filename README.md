@@ -76,7 +76,7 @@ codex mcp add heypcb -- npx -y @heypcb/mcp && npx -y @heypcb/mcp login
 | Install | nothing | Node.js 18+ |
 | All HeyPCB tools | ✅ | ✅ |
 | Work on a KiCad project in its own folder, edits synced back | ❌ | ✅ `open_kicad_project` |
-| Upload a copy of a KiCad project folder/ZIP, or an Altium, Eagle or EasyEDA board, from your disk | ❌ | ✅ `upload_project` |
+| Upload a copy of a KiCad project folder/ZIP, an Altium, Eagle or EasyEDA board, or Altium schematic sheets, from your disk | ✅ `import_project` (your agent runs a curl) | ✅ `upload_project` |
 | Save Gerbers, BOM, CPL, STEP to a folder | ❌ | ✅ `save_export` |
 | HeyPCB parts in the project's own libraries | ❌ | `install_parts` refuses until the parts-assets API exists |
 | KiCad's own DRC/ERC and exports, free and offline | ❌ | ✅ `check_local`, `export_local` |
@@ -100,9 +100,9 @@ The data reads are priced per use, from the same balance:
 
 | Price | Tools |
 |---|---|
-| 1¢ | `search_parts` (a search), `get_part` (a part), `list_blocks` (a read), `read_datasheet` (a datasheet), `read_page` (a page), `search_circuit_world` (a search), `search_library` (a search), `get_library_item` (a read) |
+| 1¢ | `search_parts` (a search), `get_part` (a part), `list_blocks` (a read), `read_datasheet` (a datasheet), `read_page` (a page), `search_circuit_world` (a search), `search_library` (a search), `get_library_item` (a read), `find_part_model` (a match) |
 | 2¢ | `check_stock` (a stock check), `web_search` (a search) |
-| 5¢ | `find_datasheet` (a search) |
+| 5¢ | `find_datasheet` (a search), `get_part_model` (a file, when its link serves it) |
 | 10¢ | `clone_circuit_world_board` (a copy) |
 
 The same read again that UTC day, a refusal, a limit or a read that found
@@ -147,6 +147,8 @@ rate-limited.
 | `get_part` | A part's pins and facts: an LCSC part card, a KiCad symbol's pins, or a part on the board. Costs 1¢ a part (a part on your own board is free). |
 | `search_library` | Searches KiCad's footprints and symbols, the HeyPCB library and HeyPCB Verified by package, name or part number. Costs 1¢ a search. |
 | `get_library_item` | Reads one footprint, symbol or part as KiCad text plus its land (pads in mm) or its pin table, with its licence. Costs 1¢ a read. |
+| `find_part_model` | The real 3D model HeyPCB holds for a footprint, from its pads: ranked candidates with the transform that places each and its licence. Costs 1¢ a match. |
+| `get_part_model` | A short-lived download link to a model's STEP file, with its licence. Costs 5¢ a file, when its link serves it. |
 | `add_parts` | Add parts to the board's design; the board places them. |
 | `remove_parts` | Delete parts from the design and the board. |
 | `set_part_value` | Change one part's value in place. |
@@ -267,6 +269,16 @@ rate-limited.
 | `build_firmware` | Compiles the board's firmware on HeyPCB's engine and returns errors, sizes and the files it made. |
 | `simulate_firmware` | Builds the board's firmware and runs it on a simulated copy of this board for a bounded time. |
 
+Builds and simulations are free (60 an hour). RP2040, RP2350 and AVR
+boards run on HeyPCB's server; STM32F0/F1/F4/F7/G0/G4/H7/L0/L4, nRF52840 and nRF52832 boards on the
+engine's Renode; ESP32-C3, the classic ESP32 and the ESP32-S3 on QEMU (serial,
+pins, buttons and I2C parts; no typed serial); the ESP32-C6 on QEMU as serial
+output only. Another MCU is built, not simulated.
+Writing code comes with paid plans; building and simulating are open to an
+account exactly when the editor's Code tab offers it Build and Simulate.
+When the real board is on your desk, the serial tools of this package talk
+to it ([see below](#talking-to-a-board-on-a-serial-port)).
+
 </details>
 
 <details>
@@ -301,17 +313,23 @@ logic of its own. It adds the tools that need your files:
 |---|---|
 | `open_kicad_project` | Binds a KiCad project folder on this computer to one HeyPCB project, so every HeyPCB tool works on it and its edits land back in the folder ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
 | `unbind_kicad_project` | Stops syncing a folder `open_kicad_project` bound: removes `.heypcb/workspace.json` and nothing else. The KiCad files, backups and the HeyPCB project stay ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
-| `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
+| `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). Altium schematic sheets with no board (a `.SchDoc`, or the `.PrjPcb` or folder of a project with no `.PcbDoc` here) come in as a schematic-only project, the schematic drawn over a new blank board ([see below](#uploading-altium-schematic-sheets-with-no-board)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
 | `install_parts` | Refuses before writing until the server exposes a supported parts-assets API. |
 | `check_local` | KiCad's own DRC or ERC on the project here, with `kicad-cli`: free, no network. A fast pre-check; `check_board` stays the full verification. |
 | `export_local` | Gerbers (+ drill), BOM, pick-and-place or STEP from the project here, with `kicad-cli`. |
 | `restore_local` | Puts back files a sync backed up before HeyPCB's changes replaced them. |
+| `serial_list_ports` | The serial ports on this computer (a board's own USB serial, a USB-serial adapter), each with what it looks like and whether it is open. |
+| `serial_open` | Opens a port at a baud rate (8N1, no flow control) and keeps everything the board sends from then on, up to 256 KB unread. |
+| `serial_read` | What an open port sent since the last read, waiting up to N seconds for more, or until a text you name arrives. |
+| `serial_write` | Sends a line (or text with no line ending) to an open port. |
+| `serial_close` | Closes a port and hands back what was not read yet. |
 
 It needs Node.js 18 or newer and nothing else. Everything it uses is bundled
 into one file. `check_local` and `export_local` also need KiCad 8 or newer
 installed (`kicad-cli` on `PATH`, or in KiCad's standard install folder).
+The serial tools run on macOS and Linux and use the system's own `stty`.
 
 ### Preview an upload
 
@@ -495,7 +513,7 @@ goes up:
 | `path` | Sent |
 |---|---|
 | an Altium board, `.PcbDoc` | that file, as it is |
-| an Altium project folder, or its `.PrjPcb` | the `.PrjPcb` and the `.PcbDoc` and `.SchDoc` files it lists, zipped. HeyPCB converts the board; it does not read Altium schematics. |
+| an Altium project folder, or its `.PrjPcb`, with its board in that folder | the `.PrjPcb` and the `.PcbDoc` and `.SchDoc` files it lists, zipped. HeyPCB converts the board, and reads the sheets only onto a board with nothing on it yet. |
 | an Eagle (or KiCad 3) board, `.brd` | that file, as it is |
 | an EasyEDA PCB file `.json`, or an EasyEDA Pro project `.epro` (or `.epro2`) | that file, as it is |
 
@@ -503,8 +521,55 @@ In a folder, a KiCad project is still found first. Otherwise the folder
 (then up to three levels below it, past Altium's History, `__Previews`,
 Project Logs and Project Outputs folders) must hold one `.PrjPcb`, or one
 board file; EasyEDA's PCB file counts there under the name EasyEDA exports
-it as, `PCB_<name>.json`. A schematic alone (`.SchDoc`) is refused: HeyPCB
-converts Altium boards only.
+it as, `PCB_<name>.json`. Altium schematic sheets with no board go up too
+(next section).
+
+### Uploading Altium schematic sheets with no board
+
+Ask your agent to upload the sheets (`upload_project` with a `.SchDoc`, or
+with the `.PrjPcb` or folder of a project whose `.PcbDoc` is not on this
+computer). HeyPCB reads the sheets' parts and connections into a new
+schematic-only project: the schematic drawn over a new blank board, with no
+layout from Altium. What goes up:
+
+| `path` | Sent |
+|---|---|
+| a project's `.PrjPcb`, or its folder, with no `.PcbDoc` here | the `.PrjPcb`, every `.SchDoc` it lists and the sheets their sheet symbols name, zipped |
+| a `.SchDoc` that a project lists (a `.PrjPcb` in its folder, in a folder beside it or in the two above) | the rest of that project's sheets with it, zipped as above |
+| a `.SchDoc` no project lists | that sheet as it is, zipped with the sheets its sheet symbols name when it has any |
+| a folder of `.SchDoc` files with no project | every sheet in it, read as one design |
+
+Refused by name, with nothing sent: a sheet the design needs (one the
+project lists, or one a sheet symbol names) that is not on this computer or
+lies outside the folder the upload holds; a sheet of a project whose board
+is here (upload the board: it brings the layout too); more than 200 sheets;
+a project file HeyPCB's import would misread; and a folder with more than
+5,000 folders to search (`folder_too_large`).
+
+### Talking to a board on a serial port
+
+HeyPCB's `build_firmware` and `simulate_firmware` build a board's firmware
+and run it on a simulated copy of the board. When the real board is on your
+desk, the serial tools let your agent talk to it from this computer: list
+the ports, open one at the firmware's baud rate, read what the board prints,
+send it a command, close it.
+
+```text
+serial_list_ports                        → /dev/cu.usbmodem14101 (usb-cdc)
+serial_open  {port, baud: 115200}
+serial_read  {port, seconds: 3, until: "ready"}
+serial_write {port, text: "status"}
+serial_read  {port, seconds: 2}
+serial_close {port}
+```
+
+They run on macOS and Linux, with no extra install: the port is opened as
+the terminal device it is and set up with the system's own `stty`. On
+Windows, run your agent in WSL (usbipd-win attaches the board's USB device
+there as `/dev/ttyACM0` or `/dev/ttyUSB0`). They need no HeyPCB sign-in, and
+nothing a serial session sends or receives goes to HeyPCB. Flashing the
+board is still yours: `build_firmware`'s answer says which file to flash and
+how.
 
 ### Commands
 
@@ -539,6 +604,11 @@ npx @heypcb/mcp status      who this computer is signed in as
   project's files), minus what `.heypcbignore` names. **A bound project's files are
   uploaded to HeyPCB**, again whenever you change them. A file or link that
   leads outside the project folder stops the upload; nothing partial is sent.
+  For Altium sheets, `upload_project` also reads the Altium project files
+  (`.PrjPcb`) in a sheet's folder, in the two above it and in the folders
+  beside its own (never beside your home folder or a disk's top), to find
+  the project that lists it, and each sheet it sends, for the child sheets
+  its sheet symbols name. It never looks at a network path a project names.
 - **Writes**, in a bound project folder, the files HeyPCB changed (after
   backing up the old ones in `.heypcb/backup/`), `.heypcb/` itself, the
   `heypcb` libraries and lib-table entries `install_parts` adds, and
@@ -549,8 +619,15 @@ npx @heypcb/mcp status      who this computer is signed in as
   folder (it creates missing folders), or into an existing folder elsewhere
   that you can write to. It never follows a link out of your home folder,
   never writes into folders that hold keys (`~/.ssh`, `~/.aws`, …), never
-  overwrites a file unless you pass `overwrite: true`, and writes through a
-  temp file it renames into place.
+  overwrites a file unless you pass `overwrite: true` (not even one another
+  export saved a moment before), and writes through a temp file, so an
+  export never appears half-written.
+- **Opens a serial port** only when you call `serial_open`, and only a
+  device that names itself a serial port and is a terminal device: never a
+  disk, and never a terminal session on this computer (a pseudo-terminal,
+  such as the one your agent runs in). It keeps the port open for the session, until
+  `serial_close` or until the server stops, and sends what it reads only to
+  your agent.
 - **Your sign-in** is only ever sent to the API host it was issued by, over
   https (plain http only to `localhost`). Refreshes are coordinated between
   every copy of the server running on your computer, so two agents never
@@ -566,7 +643,9 @@ The server then returns `write_outcome_unknown` with `inspectWith`, which
 names the read to make before sending another edit. It never repeats that
 write by itself. Reads are safe to retry. An operation that is still
 running is picked up with its existing turn, job or handle, not started
-again.
+again. A dropped connection is noticed at once. One that goes silent is
+noticed after 90 seconds, since HeyPCB's server sends a sign of life at
+least every 15 seconds while a call runs.
 
 ## Billing
 
@@ -599,6 +678,7 @@ no billing data, the total says it was not measured; it does not show zero.
 | Codex says to sign in after `login` worked | Codex starts servers with a short environment. If you set `HEYPCB_CONFIG_DIR` or `XDG_CONFIG_HOME`, pass it on: `codex mcp add heypcb --env HEYPCB_CONFIG_DIR=… -- npx -y @heypcb/mcp`. |
 | Running `npx @heypcb/mcp` in a terminal prints a hint and waits | That's expected: your agent starts the server, not you. Add it to your agent as shown above. |
 | A long call stops with `remote_timeout` | It may still be running on HeyPCB. Read its state (`wait_for_turn` for a turn, `get_board` for a board) before calling it again, or raise `HEYPCB_MCP_TIMEOUT_MS`. |
+| A call says the connection broke or went silent | The network dropped while it ran. Call a read again. For a write (`write_outcome_unknown`), make the read `inspectWith` names first: the write may have landed. |
 
 ## Source
 
@@ -607,8 +687,9 @@ requests are welcome there; see `CONTRIBUTING.md`, and send security
 reports as described in `SECURITY.md`. Every push to its `main` branch is
 a release: its CI publishes the package to npm with provenance, so npm
 links each version to the commit and the build that made it, and tags the
-commit with a GitHub release. Releases are also mirrored there from
-HeyPCB's own repository.
+commit with a GitHub release. HeyPCB's own repository keeps a copy of the
+package and merges this repository's `main` into it; a release can also
+arrive from there as one commit, only on top of everything already here.
 
 <details>
 <summary><b>Development</b></summary>

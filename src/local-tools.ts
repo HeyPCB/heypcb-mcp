@@ -5,7 +5,8 @@
  * - `open_kicad_project`  bind a KiCad project folder to one HeyPCB project
  *   and keep the two in step (workspace.ts); the usual way in.
  * - `upload_project`       a one-off copy on HeyPCB of a KiCad project, or of
- *   an Altium, Eagle or EasyEDA board (board-files.ts), which HeyPCB converts.
+ *   an Altium, Eagle or EasyEDA board (board-files.ts), which HeyPCB converts,
+ *   or of Altium schematic sheets with no board (board-files.ts, 2026-11-30).
  *   `upload_kicad_project`, its old name, is the same tool.
  * - `save_export`          a HeyPCB export saved to a folder here.
  * - `install_parts`        HeyPCB parts into the project's own libraries (library.ts).
@@ -23,11 +24,11 @@ import type { Auth } from "./auth.ts";
 import { projectUrl, type Config } from "./config.ts";
 import { anySignal, chunksOf, networkRefusal, neverSent, responseRefusal, sleep } from "./http.ts";
 import { runCheck, runExport, LOCAL_EXPORT_KINDS, type LocalExportKind } from "./kicad-cli.ts";
-import { collectBoard, locateUpload, type BoardFormat } from "./board-files.ts";
+import { collectBoard, designAtFile, designInFolder, listedBoardPaths, locateUpload, projectBoards, realPath, within, type AltiumSheets, type BoardFormat, type ForeignDesign, type UploadTarget } from "./board-files.ts";
 import { collectKicadArchive } from "./kicad-archive.ts";
-import { collectProject, locateProject, MAX_PROJECT_BYTES, type Collection } from "./kicad-files.ts";
+import { collectProject, expandHome, locateProject, MAX_PROJECT_BYTES, tilde, type Collection } from "./kicad-files.ts";
 import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
-import { freeName, resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
+import { resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
 import { FileApi, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
 import { buildZip, ZipLimitError } from "./zip.ts";
 
@@ -42,7 +43,7 @@ const UPLOAD_SCHEMA: Tool["inputSchema"] = {
   properties: {
     path: {
       type: "string",
-      description: "The project's folder, a KiCad project .zip, or one file of it: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb or .PcbDoc, an Eagle (or KiCad 3) .brd, or an EasyEDA .json / .epro. Absolute, or starting with ~/.",
+      description: "The project's folder, a KiCad project .zip, or one file of it: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb, .PcbDoc or .SchDoc, an Eagle (or KiCad 3) .brd, or an EasyEDA .json / .epro. Absolute, or starting with ~/.",
     },
     name: { type: "string", description: "The project's name on HeyPCB. Default: the project's or board's file name." },
     dry_run: { type: "boolean", default: false, description: "Preview the upload locally without signing in, sending files or creating a project. Default false." },
@@ -106,7 +107,9 @@ const ALL_LOCAL_TOOLS: Tool[] = [
       "A KiCad project goes up zipped: the board, the root schematic and every sub-sheet it names, the .kicad_pro, .kicad_dru, sym-lib-table / fp-lib-table and the project-local libraries they name — " +
       "never 3D models, backups, .kicad_prl or what .heypcbignore names. " +
       "A board from another tool goes up as it is and HeyPCB converts it into a KiCad project on import: an Altium .PcbDoc, an Eagle (or KiCad 3) .brd, an EasyEDA .json or .epro. " +
-      "An Altium project's folder or .PrjPcb sends the .PrjPcb with the .PcbDoc and .SchDoc files it lists; HeyPCB converts the board, not the Altium schematics. At most 50 MB. Free. " +
+      "An Altium project's folder or .PrjPcb whose .PcbDoc is here sends the .PrjPcb with the .PcbDoc and .SchDoc files it lists; HeyPCB converts the board, and reads the sheets only onto a board with nothing on it yet. " +
+      "With no board here (a .SchDoc, or the .PrjPcb or folder of a project with no .PcbDoc here), Altium sheets come in as a schematic-only project: HeyPCB reads their parts and connections and draws the schematic, over a new blank board with no layout. A project's sheets go zipped with its .PrjPcb: the project file, every .SchDoc it lists, and the sheets their sheet symbols name that it does not list. A .SchDoc, or a folder of them, that a .PrjPcb lists (one in its folder, in a folder beside it or in the two above) goes with the rest of the project's; a .SchDoc no project lists goes as it is, with the sheets its sheet symbols name; a folder with no project sends every .SchDoc in it, read as one design. A sheet the design needs (one the project lists, or one a sheet symbol names) that is not here, or lies outside the folder the upload holds, stops the upload. " +
+      "At most 50 MB. Free; the new project counts toward the plan's board limit. " +
       "Returns the new project's id (use it as `project` in the other tools), its web link, the format and the files sent. Each upload makes a new project. " +
       "With dry_run: true, only preview the selected files and their byte sizes, file count and total uncompressed bytes, skipped files and missing references. " +
       "No sign-in, network requests or file writes; no project is created. Missing references remain informational. A later upload collects the files again.",
@@ -213,7 +216,14 @@ const ALL_LOCAL_TOOLS: Tool[] = [
 // The parts-assets route is not on the public API yet. The tool stays listed
 // and refuses before it writes; the library code is what it will call once the route exists.
 export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
-export const LOCAL_TOOL_NAMES = new Set(LOCAL_TOOLS.map((t) => t.name));
+/**
+ * The old names a local tool answers to (2026-11-29): `upload_kicad_project`
+ * became `upload_project` when it took boards from Altium, Eagle and EasyEDA.
+ * Both are listed (as since 0.1.9), so allow-lists that name either keep
+ * working; this routes the old one to the same tool.
+ */
+export const LOCAL_TOOL_ALIASES: Readonly<Record<string, string>> = { upload_kicad_project: "upload_project" };
+export const LOCAL_TOOL_NAMES = new Set([...LOCAL_TOOLS.map((t) => t.name), ...Object.keys(LOCAL_TOOL_ALIASES)]);
 
 /** `workspaces` is the server's one registry (it holds each folder's lock); a caller without one gets its own. */
 export type LocalContext = { config: Config; auth: Auth; workspaces?: Workspaces; home?: string; cwd?: string };
@@ -225,6 +235,8 @@ function registry(ctx: LocalContext): Workspaces {
 
 type Created = { id: string; name: string; revision: string | null };
 type Imported = Created & { col: Collection; zipBytes: number };
+/** A board sent as it is, and the bytes that went: measured from what was read, never the size found earlier. */
+type SentBoard = Created & { bytes: number };
 
 /** A collection's files as one zip, refused over the import's cap. */
 function zipped(col: Collection): Buffer {
@@ -308,6 +320,139 @@ async function postImport(ctx: LocalContext, file: { name: string; type: string;
   };
 }
 
+/**
+ * A board from another tool, its one file sent as it is under its own name
+ * (2026-11-29, #4358): HeyPCB's import reads the bytes and converts them with
+ * KiCad's importer. A lone Altium sheet goes the same way (2026-11-30).
+ * Throws RefusalError.
+ */
+async function importBoard(ctx: LocalContext, board: { path: string; fileName: string }, nameArg: unknown, signal?: AbortSignal): Promise<SentBoard> {
+  let data: Buffer;
+  try {
+    data = await fsp.readFile(board.path);
+  } catch (err) {
+    throw new RefusalError(
+      refusal("project_file_unreadable", `HeyPCB could not read ${tilde(board.path)} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}).`, "Check that the file is readable and not open in another program that locks it, then call the tool again.")
+    );
+  }
+  // Read whole, then measured again: a file that grew past the limit since it was found is refused, never cut.
+  if (data.length > MAX_PROJECT_BYTES) {
+    throw new RefusalError(refusal("project_too_large", `${tilde(board.path)} is ${(data.length / 1e6).toFixed(1)} MB; HeyPCB takes at most 50 MB.`, "Check with the user that this is the board itself and not an export or an archive of the project.", { bytes: data.length }));
+  }
+  const stem = board.fileName.replace(/\.[^.]+$/, "") || board.fileName;
+  const name = typeof nameArg === "string" && nameArg.trim() ? nameArg.trim().slice(0, 120) : stem;
+  const sent = await postImport(ctx, { name: board.fileName, type: board.fileName.toLowerCase().endsWith(".json") ? "application/json" : "application/octet-stream", data }, name, signal);
+  return { ...sent, bytes: data.length };
+}
+
+/** The most a zip of Altium sheets may hold unpacked: what HeyPCB's import, like the dashboard's folder upload, unpacks at most. The zip itself is held to 50 MB. */
+const MAX_SHEETS_UNPACKED_BYTES = 200 * 1024 * 1024;
+
+function sheetUnreadable(rel: string, err: unknown): RefusalError {
+  return new RefusalError(
+    refusal("project_file_unreadable", `HeyPCB could not read ${rel} (${(err as NodeJS.ErrnoException).code ?? (err as Error).message}).`, "Check that the file is readable and not open in another program that locks it, then call the tool again.", { path: rel })
+  );
+}
+
+function sheetsTooLarge(s: AltiumSheets, error: string, extra: Record<string, unknown>): RefusalError {
+  return new RefusalError(
+    refusal(
+      "project_too_large",
+      error,
+      s.project || s.name
+        ? `These are ${s.project ? `the sheets ${path.basename(s.project)} lists and the sheets their` : `${path.basename(s.sheets[0])} and the sheets its`} sheet symbols name, which the import reads together. Ask the user to take large pictures out of the sheets in Altium, then call upload_project again.`
+        : "Ask the user to move the sheets that are not part of this design out of the folder (or pass a folder that holds only the design's sheets), then call upload_project again.",
+      extra
+    )
+  );
+}
+
+const SHEETS_UNPACK_LIMIT = `more than ${MAX_SHEETS_UNPACKED_BYTES / (1024 * 1024)} MB, more than HeyPCB's import unpacks`;
+
+/**
+ * Zipped sheets' files measured before anything is read: each one's path in
+ * the zip, its real path held to the folder, its size, and their total held
+ * to what the import unpacks. The upload and its `dry_run` both measure here,
+ * so a preview refuses what the upload refuses before reading (2026-12-15).
+ * Throws RefusalError.
+ */
+async function measureSheets(s: AltiumSheets, root: string): Promise<{ files: Array<{ file: string; rel: string; bytes: number }>; total: number }> {
+  let realRoot: string;
+  try {
+    realRoot = await realPath(root);
+  } catch (err) {
+    throw sheetUnreadable(tilde(root), err);
+  }
+  // A path goes as Windows writes it, its accents composed: the import compares it with the project's text, and a Mac may
+  // keep them decomposed on disk. Two files whose paths differ only so (on a disk that keeps both) go under the disk's own spellings.
+  const onDisk = [...(s.project ? [s.project] : []), ...s.sheets].map((file) => ({ file, raw: path.relative(root, file).split(path.sep).join("/") }));
+  const composed = new Map<string, number>();
+  for (const { raw } of onDisk) composed.set(raw.normalize("NFC"), (composed.get(raw.normalize("NFC")) ?? 0) + 1);
+  const files: Array<{ file: string; rel: string; bytes: number }> = [];
+  let total = 0;
+  for (const { file, raw } of onDisk) {
+    const rel = composed.get(raw.normalize("NFC")) === 1 ? raw.normalize("NFC") : raw;
+    let real: string;
+    let bytes: number;
+    try {
+      real = await realPath(file);
+      bytes = (await fsp.stat(file)).size;
+    } catch (err) {
+      throw sheetUnreadable(rel, err);
+    }
+    // A link that leads out of the folder stops the upload, as in a KiCad project: nothing partial is sent.
+    if (!within(realRoot, real)) {
+      throw new RefusalError(
+        refusal("unsafe_path", `${rel} is a link to a file outside the project's folder, so HeyPCB does not upload it.`, "Replace the link with the file itself (copy it into the project's folder), then call upload_project again.", { path: rel })
+      );
+    }
+    total += bytes;
+    if (total > MAX_SHEETS_UNPACKED_BYTES) throw sheetsTooLarge(s, `These Altium files add up to ${SHEETS_UNPACK_LIMIT}.`, { totalBytes: total });
+    files.push({ file, rel, bytes });
+  }
+  return { files, total };
+}
+
+/**
+ * Altium schematic sheets with no board (2026-11-30): a lone sheet sent as it
+ * is, or the project's .PrjPcb and its sheets — a folder's sheets, when it
+ * holds no project, or a top sheet and its child sheets — zipped under their
+ * paths below `root`, as the dashboard zips a folder. HeyPCB's import reads them into a schematic-only
+ * project. Every size is checked before anything is read (`measureSheets`); what went is
+ * measured from what was read. Throws RefusalError.
+ */
+async function importSheets(ctx: LocalContext, s: AltiumSheets, nameArg: unknown, signal?: AbortSignal): Promise<Created & { uploaded: Record<string, unknown> }> {
+  if (s.root === null) {
+    const sheet = s.sheets[0];
+    const sent = await importBoard(ctx, { path: sheet, fileName: path.basename(sheet) }, nameArg, signal);
+    return { ...sent, uploaded: { path: sheet, file: path.basename(sheet), format: "altium_schematic", bytes: sent.bytes } };
+  }
+  const root = s.root;
+  const { files } = await measureSheets(s, root);
+  const entries: Array<{ path: string; data: Buffer }> = [];
+  let read = 0;
+  for (const { file, rel } of files) {
+    let data: Buffer;
+    try {
+      data = await fsp.readFile(file);
+    } catch (err) {
+      throw sheetUnreadable(rel, err);
+    }
+    // Measured again as read: a file that grew past the limit since it was found is refused, never cut.
+    read += data.length;
+    if (read > MAX_SHEETS_UNPACKED_BYTES) throw sheetsTooLarge(s, `These Altium files add up to ${SHEETS_UNPACK_LIMIT}.`, { totalBytes: read });
+    entries.push({ path: rel, data });
+  }
+  const zip = buildZip(entries);
+  if (zip.length > MAX_PROJECT_BYTES) {
+    throw sheetsTooLarge(s, `These Altium files zip to ${(zip.length / 1e6).toFixed(1)} MB; HeyPCB takes at most 50 MB.`, { zipBytes: zip.length });
+  }
+  const stem = (s.name ?? (s.project ? path.basename(s.project).replace(/\.prjpcb$/i, "") : path.basename(root))) || "sheets";
+  const name = typeof nameArg === "string" && nameArg.trim() ? nameArg.trim().slice(0, 120) : stem;
+  const sent = await postImport(ctx, { name: `${stem}.zip`, type: "application/zip", data: zip }, name, signal);
+  return { ...sent, uploaded: { root, files: entries.map((e) => e.path), format: "altium_schematic", bytes: read, zipBytes: zip.length } };
+}
+
 /** A tool body that may throw RefusalError, as a tool result. */
 async function guarded(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
@@ -324,47 +469,267 @@ const CONVERTED: Record<BoardFormat, string> = {
   easyeda: "HeyPCB converted the EasyEDA board into a KiCad project on its server. save_export with kind kicad brings the converted project here.",
 };
 
+/**
+ * What `upload_project`'s path names: a design of another tool's — a board,
+ * or Altium sheets — by a file's name or in a folder with no KiCad project,
+ * else a KiCad project as `locateProject` finds it. Throws RefusalError.
+ */
+async function foreignDesign(input: string, home: string | undefined): Promise<ForeignDesign | { kicad: { root: string; stem: string } }> {
+  const trimmed = input.trim();
+  if (trimmed) {
+    const abs = path.resolve(expandHome(trimmed, home));
+    const st = await fsp.stat(abs).catch(() => null);
+    if (st?.isFile()) {
+      const design = await designAtFile(abs);
+      if (design) return design;
+      if (!/\.(?:kicad_pro|kicad_pcb|kicad_sch)$/i.test(abs)) {
+        throw new RefusalError(
+          refusal(
+            "not_a_board",
+            `${tilde(abs)} is not a board or project file HeyPCB imports.`,
+            "Pass a KiCad project's folder or its .kicad_pro / .kicad_pcb / .kicad_sch; an Altium .PcbDoc, .SchDoc, .PrjPcb or project folder; an Eagle .brd; or an EasyEDA .json or .epro."
+          )
+        );
+      }
+    } else if (st?.isDirectory()) {
+      try {
+        return { kicad: await locateProject(trimmed, home) };
+      } catch (err) {
+        if (!(err instanceof RefusalError) || err.refusal.code !== "no_project") throw err;
+        const design = await designInFolder(abs);
+        if (design) return design;
+        throw new RefusalError(
+          refusal(
+            "no_project",
+            `HeyPCB found no KiCad project, no board from Altium, Eagle or EasyEDA and no Altium schematic in ${tilde(abs)}.`,
+            "Pass the folder that holds the project (its .kicad_pro, or its .PcbDoc or .SchDoc sheets), or the file itself: .kicad_pcb, .PcbDoc, .SchDoc, .brd, .json or .epro."
+          )
+        );
+      }
+    }
+  }
+  return { kicad: await locateProject(input, home) };
+}
+
+/** What `upload_project` sends: a KiCad project, a KiCad project's ZIP, a board (alone, or with its Altium project), or Altium sheets with no board. */
+type UploadDesign = UploadTarget | { format: "altium_schematic"; sheets: AltiumSheets };
+type BoardTarget = Extract<UploadTarget, { file: string }>;
+/** What the reading of Altium designs answered: sheets, or a board to send alone, and what the result says of it. */
+type Read = { sheets: AltiumSheets; notes: string[] } | { board: BoardTarget; notes: string[] };
+
+/** A board that `designAtFile` / `designInFolder` found, as `collectBoard` takes one file. */
+function boardTarget(b: { path: string; fileName: string; format: BoardFormat }): BoardTarget {
+  return { format: b.format, root: path.dirname(b.path), stem: b.fileName.replace(/\.[^.]+$/, "") || b.fileName, file: b.path };
+}
+
+/** A design the reading of Altium designs found: sheets, or a board to send alone. */
+function fromForeign(design: ForeignDesign): Read {
+  if ("sheets" in design) return { sheets: design.sheets, notes: design.sheets.notes };
+  return { board: boardTarget(design.board), notes: design.notes ?? [] };
+}
+
+function asUpload(read: Read): { design: UploadDesign; notes: string[] } {
+  return "sheets" in read ? { design: { format: "altium_schematic", sheets: read.sheets }, notes: read.notes } : { design: read.board, notes: read.notes };
+}
+
+/**
+ * Whether an Altium project's board goes zipped with it: a board it lists is
+ * here (`projectBoards`, false for a search that failed), and every board it
+ * lists lies in the project's own folder, really and where the zip's
+ * collector looks for it (`listedBoardPaths`).
+ */
+async function boardsInOwnFolder(prj: string): Promise<boolean> {
+  let boards: string[];
+  try {
+    boards = await projectBoards(prj);
+  } catch {
+    return false;
+  }
+  if (!boards.length) return false;
+  const root = path.dirname(prj);
+  const realRoot = await realPath(root).catch(() => root);
+  for (const b of boards) {
+    if (!within(realRoot, await realPath(b).catch(() => b))) return false;
+  }
+  for (const at of await listedBoardPaths(prj)) if (!within(path.resolve(root), path.resolve(at))) return false;
+  return true;
+}
+
+/**
+ * What `upload_project`'s path names. `locateUpload` (board-files.ts) decides
+ * first: a KiCad project, a KiCad ZIP, a board, an Altium project with its
+ * board. Where it refuses because it found nothing it takes — a `.SchDoc`, a
+ * folder with no project or board it knows — the reading of Altium designs
+ * that also takes sheets with no board (`foreignDesign`, 2026-11-30) looks
+ * again; a refusal of its own (a sheet of a project whose board is here, a
+ * folder too large to search, a sheet the design needs that is missing) is
+ * the answer then. Throws RefusalError.
+ */
+async function locateForUpload(input: string, home: string | undefined): Promise<{ design: UploadDesign; notes: string[] }> {
+  try {
+    const target = await locateUpload(input, home);
+    // An Altium project goes zipped with its board only when that board is in its folder. With none here (its sheets, or a
+    // board found by its name), one a search cannot tell, or one the project lists elsewhere (sent alone, as the project
+    // says), the reading of Altium designs decides from what was named: the folder, or the .PrjPcb.
+    if (target.format === "altium" && /\.prjpcb$/i.test(target.file) && !(await boardsInOwnFolder(target.file))) {
+      const found = await foreignDesign(input, home);
+      if (!("kicad" in found)) return asUpload(fromForeign(found));
+    }
+    return { design: target, notes: [] };
+  } catch (err) {
+    if (!(err instanceof RefusalError) || (err.refusal.code !== "unsupported_file_type" && err.refusal.code !== "no_project")) throw err;
+    let found: ForeignDesign | { kicad: { root: string; stem: string } };
+    try {
+      found = await foreignDesign(input, home);
+    } catch (again) {
+      // Nothing more was found: the first search's words stand, naming the sheets this tool now takes too.
+      if (again instanceof RefusalError && (again.refusal.code === "not_a_board" || again.refusal.code === "not_kicad")) throw err;
+      if (again instanceof RefusalError && again.refusal.code === "no_project") {
+        throw new RefusalError(
+          refusal(
+            "no_project",
+            `HeyPCB found no KiCad project, no board from Altium, Eagle or EasyEDA and no Altium schematic in ${tilde(path.resolve(expandHome(input.trim(), home)))}.`,
+            "Pass the folder that holds the project's .kicad_pro or .PrjPcb (or its .PcbDoc or .SchDoc files), or the file itself: .kicad_pcb, .PcbDoc, .SchDoc, .brd, or EasyEDA's .json / .epro."
+          )
+        );
+      }
+      throw again;
+    }
+    if ("kicad" in found) throw err;
+    return asUpload(fromForeign(found));
+  }
+}
+
+/**
+ * `collectBoard`, and for an Altium project it finds no board in (none
+ * listed, or none where the project says), the project read as the import
+ * reads it (`designAtFile`): its board found as Windows finds it, sent alone,
+ * or its sheets (2026-11-30).
+ */
+async function collectOrRead(t: BoardTarget, input: string, home: string | undefined): Promise<{ col: Awaited<ReturnType<typeof collectBoard>>; notes: string[] } | { sheets: AltiumSheets; notes: string[] }> {
+  try {
+    return { col: await collectBoard(t), notes: [] };
+  } catch (err) {
+    // An Altium project whose board this collector does not find (listed in another case, or not in the listing it reads),
+    // or whose board is over 50 MB: the reading of Altium designs answers, its sheets or a refusal that says how to bring them in.
+    if (!(err instanceof RefusalError) || (err.refusal.code !== "no_board" && err.refusal.code !== "project_too_large") || !/\.prjpcb$/i.test(t.file)) throw err;
+    const found = await foreignDesign(input, home);
+    if ("kicad" in found) throw err;
+    const read = fromForeign(found);
+    if ("sheets" in read) return read;
+    return { col: await collectBoard(read.board), notes: read.notes };
+  }
+}
+
+/**
+ * The files Altium sheets would send, for `dry_run`: measured as the upload
+ * measures them before reading (`measureSheets`, the lone sheet as
+ * `importBoard` takes it), refused where it refuses, nothing read past
+ * sizes and nothing sent. The zip's own 50 MB is measured only when it is
+ * built: past 50 MB unpacked, a note says so.
+ */
+async function sheetsPreview(s: AltiumSheets): Promise<{ root: string; stem: string; files: Array<{ path: string; bytes: number }>; bytes: number; notes: string[] }> {
+  if (s.root === null) {
+    const sheet = s.sheets[0];
+    let bytes: number;
+    try {
+      bytes = (await fsp.stat(sheet)).size;
+    } catch (err) {
+      throw sheetUnreadable(tilde(sheet), err);
+    }
+    if (bytes > MAX_PROJECT_BYTES) {
+      throw new RefusalError(
+        refusal("project_too_large", `${tilde(sheet)} is ${(bytes / 1e6).toFixed(1)} MB; HeyPCB takes at most 50 MB.`, "Check with the user that this is the schematic itself and not an export or an archive of the project.", { bytes })
+      );
+    }
+    const stem = (s.name ?? path.basename(sheet).replace(/\.schdoc$/i, "")) || "sheets";
+    return { root: path.dirname(sheet), stem, files: [{ path: path.basename(sheet), bytes }], bytes, notes: [] };
+  }
+  const { files, total } = await measureSheets(s, s.root);
+  const stem = (s.name ?? (s.project ? path.basename(s.project).replace(/\.prjpcb$/i, "") : path.basename(s.root))) || "sheets";
+  const notes =
+    total > MAX_PROJECT_BYTES
+      ? [`These files add up to ${(total / 1e6).toFixed(1)} MB unpacked. HeyPCB takes at most 50 MB zipped, and the zip's size is known only once it is built, when they are sent.`]
+      : [];
+  return { root: s.root, stem, files: files.map((f) => ({ path: f.rel, bytes: f.bytes })), bytes: total, notes };
+}
+
+const ALTIUM_PROJECT_NOTE =
+  "HeyPCB converted the project's Altium board into a KiCad project on its server. A board with nothing on it yet (no parts, tracks or zones) takes its circuit from the project's sheets sent with it; a board with parts is converted as it is. save_export with kind kicad brings the converted project here.";
+const BOARD_NEXT = "Call get_board with the project id to see what came in (its parts, nets, tracks and vias), then check_board.";
+const SHEETS_NEXT =
+  "Call get_design_summary with the project id to see the parts and nets HeyPCB read from the sheets, then get_board: the board is new, with no layout from Altium, and a part with no footprint is not on it yet.";
+const PREVIEW_NOTE = "Preview only: nothing was uploaded and no project was created. A later upload collects the files again.";
+
 export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
   return guarded(async () => {
     if (args.dry_run !== undefined && typeof args.dry_run !== "boolean") {
       return refusalResult(refusal("bad_dry_run", "`dry_run` must be a boolean.", "Pass dry_run: true to preview, or false (or omit it) to upload."));
     }
-    if (args.dry_run === true) {
-      const target = await locateUpload(String(args.path ?? ""), ctx.home);
-      const archive = target.format === "kicad_zip"
-        ? await collectKicadArchive(target.file, ctx.home)
-        : null;
-      const col = archive?.collection ?? (
-        target.format === "kicad" ? await collectProject(target.root, target.stem) : await collectBoard(target)
-      );
+    const dryRun = args.dry_run === true;
+    if (!dryRun) await ctx.auth.bearer(); // signed in? (before any work)
+    let { design: target, notes } = await locateForUpload(String(args.path ?? ""), ctx.home);
+    // An Altium project with no board here may be its sheets.
+    let col: Awaited<ReturnType<typeof collectBoard>> | null = null;
+    if (target.format !== "kicad" && target.format !== "kicad_zip" && target.format !== "altium_schematic") {
+      const got = await collectOrRead(target, String(args.path ?? ""), ctx.home);
+      if ("sheets" in got) target = { format: "altium_schematic", sheets: got.sheets };
+      else col = got.col;
+      notes = [...notes, ...got.notes];
+    }
+    if (target.format === "altium_schematic") {
+      const sheets = target.sheets;
+      if (dryRun) {
+        const p = await sheetsPreview(sheets);
+        const said = [...notes, ...p.notes];
+        return okResult({
+          dry_run: true,
+          format: "altium_schematic",
+          preview: { root: p.root, stem: p.stem, files: p.files, fileCount: p.files.length, bytes: p.bytes },
+          ...(said.length ? { notes: said } : {}),
+          note: PREVIEW_NOTE,
+        });
+      }
+      const sent = await importSheets(ctx, sheets, args.name, signal);
+      return okResult({
+        project: { id: sent.id, name: sent.name, revision: sent.revision },
+        webUrl: projectUrl(ctx.config, sent.id),
+        format: "altium_schematic",
+        uploaded: sent.uploaded,
+        ...(notes.length ? { notes } : {}),
+        next: [SHEETS_NEXT],
+      });
+    }
+    if (dryRun) {
+      const archive = target.format === "kicad_zip" ? await collectKicadArchive(target.file, ctx.home) : null;
+      const c = archive?.collection ?? (target.format === "kicad" ? await collectProject(target.root, target.stem) : col!);
       return okResult({
         dry_run: true,
         format: target.format === "kicad_zip" ? "kicad" : target.format,
         preview: {
-          root: col.root,
-          stem: col.stem,
-          files: col.files.map((f) => ({ path: f.path, bytes: f.bytes })),
-          fileCount: col.files.length,
-          bytes: col.totalBytes,
+          root: c.root,
+          stem: c.stem,
+          files: c.files.map((f) => ({ path: f.path, bytes: f.bytes })),
+          fileCount: c.files.length,
+          bytes: c.totalBytes,
           ...(archive ? { archiveBytes: archive.archiveBytes } : {}),
         },
-        skipped: col.skipped,
-        missing: col.missing,
+        skipped: c.skipped,
+        missing: c.missing,
+        ...(notes.length ? { notes } : {}),
         note: archive
           ? "Preview only: the archive was inspected in memory; nothing was extracted or uploaded and no project was created. A later upload reads and validates it again."
-          : "Preview only: nothing was uploaded and no project was created. A later upload collects the files again.",
+          : PREVIEW_NOTE,
       });
     }
-    await ctx.auth.bearer(); // signed in? (before any work)
-    const target = await locateUpload(String(args.path ?? ""), ctx.home);
     if (target.format === "kicad_zip") {
       const archive = await collectKicadArchive(target.file, ctx.home);
-      const col = archive.collection;
-      const zip = zipped(col);
+      const c = archive.collection;
+      const zip = zipped(c);
       const created = await postImport(
         ctx,
-        { name: `${col.stem}.zip`, type: "application/zip", data: zip },
-        projectName(args.name, col.stem),
+        { name: `${c.stem}.zip`, type: "application/zip", data: zip },
+        projectName(args.name, c.stem),
         signal
       );
       return okResult({
@@ -372,14 +737,14 @@ export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, 
         webUrl: projectUrl(ctx.config, created.id),
         format: "kicad",
         uploaded: {
-          root: col.root,
-          files: col.files.map((f) => f.path),
-          bytes: col.totalBytes,
+          root: c.root,
+          files: c.files.map((f) => f.path),
+          bytes: c.totalBytes,
           archiveBytes: archive.archiveBytes,
           zipBytes: zip.length,
         },
-        skipped: col.skipped,
-        missing: col.missing,
+        skipped: c.skipped,
+        missing: c.missing,
         note: "The supplied ZIP was validated and repacked; only the selected KiCad project files were uploaded.",
       });
     }
@@ -394,21 +759,34 @@ export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, 
         missing: imp.col.missing,
       });
     }
-    const col = await collectBoard(target);
-    // One board file goes as it is, under its own name: the import reads the name to know the format.
-    const file = col.zip ? { name: `${col.stem}.zip`, type: "application/zip", data: zipped(col) } : { name: col.files[0].path, type: "application/octet-stream", data: col.files[0].data };
-    const created = await postImport(ctx, file, projectName(args.name, col.stem), signal);
+    const c = col!;
+    // One board file goes as it is, under its own name: the import reads the name to know the format. An EasyEDA .json says it is JSON.
+    const one = c.files[0];
+    const file = c.zip
+      ? { name: `${c.stem}.zip`, type: "application/zip", data: zipped(c) }
+      : { name: one.path, type: one.path.toLowerCase().endsWith(".json") ? "application/json" : "application/octet-stream", data: one.data };
+    const created = await postImport(ctx, file, projectName(args.name, c.stem), signal);
     return okResult({
       project: created,
       webUrl: projectUrl(ctx.config, created.id),
       format: target.format,
-      uploaded: { root: col.root, files: col.files.map((f) => f.path), bytes: col.totalBytes, ...(col.zip ? { zipBytes: file.data.length } : {}) },
-      skipped: col.skipped,
-      missing: col.missing,
-      note: CONVERTED[target.format],
+      uploaded: {
+        root: c.root,
+        files: c.files.map((f) => f.path),
+        bytes: c.totalBytes,
+        ...(c.zip ? { zipBytes: file.data.length } : { path: one.abspath, file: one.path, format: target.format }),
+      },
+      skipped: c.skipped,
+      missing: c.missing,
+      ...(notes.length ? { notes } : {}),
+      note: c.zip && target.format === "altium" ? ALTIUM_PROJECT_NOTE : CONVERTED[target.format],
+      next: [BOARD_NEXT],
     });
   });
 }
+
+/** The tool's name until 2026-11-29 (`LOCAL_TOOL_ALIASES`). */
+export const uploadKicadProject = uploadProject;
 
 export function openKicadProject(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
   return guarded(async () => {
@@ -555,10 +933,9 @@ export function saveExport(ctx: LocalContext, args: Record<string, unknown>, sig
       return refusalResult(networkRefusal(err, "the export"));
     }
     if (!res.ok) return refusalResult(await responseRefusal(res, `the ${kind} export`, { idempotent: true }));
-    let name = safeFileName(dispositionName(res.headers.get("content-disposition")), `${id}-${kind}${EXPORT_EXT[kind]}`);
-    if (args.overwrite !== true) name = await freeName(dir, name);
-    const saved = await writeAtomic(dir, name, chunksOf(res.body));
-    return okResult({ path: saved.path, bytes: saved.bytes, kind, project: id, contentType: res.headers.get("content-type") });
+    const name = safeFileName(dispositionName(res.headers.get("content-disposition")), `${id}-${kind}${EXPORT_EXT[kind]}`);
+    const saved = await writeAtomic(dir, name, chunksOf(res.body), args.overwrite === true);
+    return okResult({ ...saved, kind, project: id, contentType: res.headers.get("content-type") });
   });
 }
 
@@ -608,8 +985,7 @@ export function exportLocal(ctx: LocalContext, args: Record<string, unknown>, si
     const dir = await resolveTargetDir(typeof args.dir === "string" && args.dir.trim() ? args.dir : path.join(p.root, "exports"), { home: ctx.home, cwd: ctx.cwd, protectedDirs: [ctx.auth.store.dir] });
     const made = await runExport(kind, p, signal);
     try {
-      let name = LOCAL_EXPORT_NAME[kind](p.stem);
-      if (args.overwrite !== true) name = await freeName(dir, name);
+      const name = LOCAL_EXPORT_NAME[kind](p.stem);
       let chunks: AsyncIterable<Uint8Array>;
       if (kind === "gerbers") {
         const entries = await Promise.all(made.files.map(async (f) => ({ path: f, data: await fsp.readFile(path.join(made.dir, f)) })));
@@ -623,8 +999,8 @@ export function exportLocal(ctx: LocalContext, args: Record<string, unknown>, si
           yield data;
         })();
       }
-      const saved = await writeAtomic(dir, name, chunks);
-      return okResult({ path: saved.path, bytes: saved.bytes, kind, kicad: made.kicad, ...(kind === "gerbers" ? { files: made.files } : {}) });
+      const saved = await writeAtomic(dir, name, chunks, args.overwrite === true);
+      return okResult({ ...saved, kind, kicad: made.kicad, ...(kind === "gerbers" ? { files: made.files } : {}) });
     } finally {
       await fsp.rm(made.dir, { recursive: true, force: true });
     }

@@ -1,9 +1,10 @@
 /**
- * upload_project with a KiCad project: which files go into the zip (the KiCad
+ * upload_project with a KiCad project (upload_kicad_project until 2026-11-29): which files go into the zip (the KiCad
  * plugin's own list), the refusals (outside the folder, over 50 MB, several
  * projects), and the import call (multipart, Idempotency-Key, the same key on
  * a retry), and local-only dry-run previews of the same file collection.
- * Boards from other tools: upload-boards.test.ts.
+ * Boards from other tools: upload-boards.test.ts and upload-board.test.ts;
+ * Altium sheets with no board: upload-sheets.test.ts.
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
