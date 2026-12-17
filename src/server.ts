@@ -9,8 +9,7 @@
  * - when the call's `project` is bound to a folder here (open_kicad_project),
  *   the folder is synced around it (workspace.ts): changes here pushed
  *   before; after a call the server marks as changing the design
- *   (`readOnlyHint: false`), HeyPCB's changes pulled back. Part installation remains unavailable
- *   until the server provides a supported assets API.
+ *   (`readOnlyHint: false`), HeyPCB's changes pulled back.
  *   What changed here is added as `_meta.heypcb.local` and one text line.
  *
  * Every request to the remote server also names the agent driving this one,
@@ -25,7 +24,6 @@ import { heypcbMeta, Spend } from "./billing.ts";
 import { OFFLINE_CATALOG } from "./catalog.ts";
 import type { Config } from "./config.ts";
 import { CredentialStore } from "./credentials.ts";
-import type { InstallResult } from "./library.ts";
 import { callLocalTool, LOCAL_TOOL_NAMES, LOCAL_TOOLS, projectId } from "./local-tools.ts";
 import { RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { agentHeader, Remote, type Progress } from "./remote.ts";
@@ -40,9 +38,6 @@ const LOCAL_NOTE =
   "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free), restore_local and unbind_kicad_project (stop syncing a folder). " +
   "serial_list_ports, serial_open, serial_read, serial_write and serial_close talk to a real board on a serial port here (macOS and Linux): nothing of it passes through HeyPCB. " +
   "A tool that answers ok:false explains itself in `error` and says what to do in `fix`.";
-
-/** Tools whose result names the parts it put on the board, to install locally. */
-const PLACES_PARTS = new Set(["add_parts", "add_block"]);
 
 export type ServeOptions = {
   config: Config | null;
@@ -72,8 +67,6 @@ type LocalReport = {
   conflicts?: string[];
   kept?: string[];
   backup?: string | null;
-  installed?: InstallResult["installed"];
-  install_failed?: InstallResult["failed"];
   sync_error?: Refusal;
 };
 
@@ -99,8 +92,6 @@ function localLine(r: LocalReport): string | null {
     parts.push(`HeyPCB updated ${changed.join(", ")} in ${r.root} (the old copies are in ${path.join(WORKSPACE_DIR, "backup")}).`);
     parts.push(r.open_in_kicad?.length ? `${r.open_in_kicad.join(", ")} ${r.open_in_kicad.length === 1 ? "is" : "are"} open in KiCad: tell the user to reload (File → Revert) before editing, or a save there will overwrite these changes.` : "Tell the user to reload them in KiCad if they are open.");
   }
-  if (r.installed?.length) parts.push(`Installed ${r.installed.length} part${r.installed.length === 1 ? "" : "s"} into the project's heypcb libraries.`);
-  if (r.install_failed?.length) parts.push(`Part assets are unavailable for ${r.install_failed.map((f) => f.part).join(", ")}; existing local libraries were kept.`);
   if (r.sync_error) parts.push(`The folder was not synced after the call: ${r.sync_error.error} ${r.sync_error.fix}`);
   return parts.length ? parts.join(" ") : null;
 }
@@ -112,11 +103,6 @@ function withMeta(result: CallToolResult, add: Record<string, unknown>, line: st
     content: line ? [...(result.content ?? []), { type: "text", text: line }] : result.content,
     _meta: { ...meta, heypcb: { ...heypcbMeta(meta), ...add } },
   };
-}
-
-function partsOf(result: CallToolResult): string[] {
-  const p = heypcbMeta(result._meta).parts;
-  return Array.isArray(p) ? p.filter((x): x is string => typeof x === "string" && /^[A-Za-z0-9._:-]{1,64}$/.test(x)) : [];
 }
 
 export async function startServer(transport: Transport, opts: ServeOptions): Promise<Running> {
@@ -240,10 +226,6 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
         try {
           pulled = await pull(ws, api, { knownRevision: typeof heypcbMeta(res._meta).revision === "string" ? (heypcbMeta(res._meta).revision as string) : null, signal: extra.signal });
           Object.assign(local, report(ws, pushed, pulled));
-          const parts = PLACES_PARTS.has(name) ? partsOf(res) : [];
-          if (parts.length) {
-            local.install_failed = parts.map((part) => ({ part, code: "parts_assets_unsupported", error: "The current API does not serve installable part assets; existing libraries were kept." }));
-          }
         } catch (err) {
           if (!(err instanceof RefusalError)) throw err;
           local.sync_error = err.refusal;

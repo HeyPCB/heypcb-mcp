@@ -9,7 +9,6 @@
  *   or of Altium schematic sheets with no board (board-files.ts, 2026-11-30).
  *   `upload_kicad_project`, its old name, is the same tool.
  * - `save_export`          a HeyPCB export saved to a folder here.
- * - `install_parts`        HeyPCB parts into the project's own libraries (library.ts).
  * - `check_local`, `export_local`  KiCad's own kicad-cli, free, no network (kicad-cli.ts).
  * - `restore_local`        put back files a sync backed up.
  *
@@ -53,7 +52,7 @@ const UPLOAD_SCHEMA: Tool["inputSchema"] = {
 };
 const UPLOAD_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
-const ALL_LOCAL_TOOLS: Tool[] = [
+export const LOCAL_TOOLS: Tool[] = [
   {
     name: "open_kicad_project",
     title: "Open a KiCad project",
@@ -145,25 +144,6 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     annotations: { title: "Save an export to disk", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
-    name: "install_parts",
-    title: "Install parts into the project's libraries",
-    description:
-      "Copy HeyPCB parts — symbol, footprint and 3D model — into the KiCad project's own libraries (heypcb.kicad_sym, heypcb.pretty/, heypcb.3dshapes/) and add a `heypcb` library to its sym-lib-table and fp-lib-table with ${KIPRJMOD} paths, so the project opens with every part resolved on a computer without HeyPCB. " +
-      "Symbols merge by name (never duplicated); a part already installed is updated only when HeyPCB's files changed. On a folder bound with open_kicad_project, add_parts and add_block run this by themselves. " +
-      "`parts`: LCSC codes (C2040) or HeyPCB part ids from search_parts / get_part. Returns each part's heypcb:<symbol> and heypcb:<footprint> ids. " +
-      "Until HeyPCB's API serves part assets, calling this refuses before it writes anything (parts_assets_unsupported).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        path: PATH_PROP,
-        parts: { type: "array", items: { type: "string", minLength: 1, maxLength: 64 }, minItems: 1, maxItems: 50, description: "LCSC codes or HeyPCB part ids." },
-      },
-      required: ["path", "parts"],
-      additionalProperties: false,
-    },
-    annotations: { title: "Install parts into the project's libraries", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  },
-  {
     name: "check_local",
     title: "KiCad DRC / ERC here",
     description:
@@ -213,9 +193,6 @@ const ALL_LOCAL_TOOLS: Tool[] = [
   },
 ];
 
-// The parts-assets route is not on the public API yet. The tool stays listed
-// and refuses before it writes; the library code is what it will call once the route exists.
-export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
 /**
  * The old names a local tool answers to (2026-11-29): `upload_kicad_project`
  * became `upload_project` when it took boards from Altium, Eagle and EasyEDA.
@@ -223,7 +200,8 @@ export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
  * working; this routes the old one to the same tool.
  */
 export const LOCAL_TOOL_ALIASES: Readonly<Record<string, string>> = { upload_kicad_project: "upload_project" };
-export const LOCAL_TOOL_NAMES = new Set([...LOCAL_TOOLS.map((t) => t.name), ...Object.keys(LOCAL_TOOL_ALIASES)]);
+// Keep cached calls from sending a local path to the remote server.
+export const LOCAL_TOOL_NAMES = new Set([...LOCAL_TOOLS.map((t) => t.name), ...Object.keys(LOCAL_TOOL_ALIASES), "install_parts"]);
 
 /** `workspaces` is the server's one registry (it holds each folder's lock); a caller without one gets its own. */
 export type LocalContext = { config: Config; auth: Auth; workspaces?: Workspaces; home?: string; cwd?: string };
@@ -939,10 +917,6 @@ export function saveExport(ctx: LocalContext, args: Record<string, unknown>, sig
   });
 }
 
-export function installPartsTool(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
-  return Promise.resolve(refusalResult(refusal("parts_assets_unsupported", "The current HeyPCB API does not serve installable part assets. Nothing was installed.", "Keep the project's existing libraries; use downloaded KiCad project files until part assets are supported.", { written: false, retryable: false })));
-}
-
 /** The board and root schematic of the project a path names. */
 async function projectFiles(input: unknown, home?: string): Promise<{ root: string; stem: string; board: string | null; schematic: string | null }> {
   const { root, stem } = await locateProject(String(input ?? ""), home);
@@ -1079,7 +1053,7 @@ export async function callLocalTool(ctx: LocalContext, name: string, args: Recor
     case "save_export":
       return saveExport(ctx, a, signal);
     case "install_parts":
-      return installPartsTool(ctx, a, signal);
+      return refusalResult(refusal("parts_assets_unsupported", "Local part installation is unavailable. Nothing was installed.", "Refresh the tool list. Use save_export with kind kicad for a project copy.", { written: false, retryable: false }));
     case "check_local":
       return checkLocal(ctx, a, signal);
     case "export_local":

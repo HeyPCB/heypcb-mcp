@@ -3,7 +3,7 @@
  * server on POST /mcp (the official SDK, stateless Streamable HTTP, as the
  * contract's remote server is), the device-code and token endpoints, and the
  * REST routes the local tools call — the import, exports, the project file
- * API (revisions, 409 on a stale base), part assets — and a charge ledger
+ * API (revisions, 409 on a stale base) — and a charge ledger
  * keyed by idempotency key. Everything it receives is recorded; each import
  * upload also parsed (`imports`): the file as sent, its name and type.
  */
@@ -135,8 +135,6 @@ export type FakeOptions = {
   prices?: Record<string, number>;
   /** Leave `_meta.heypcb.revision` out of results (the client then asks the file list). */
   omitRevision?: boolean;
-  /** Part assets only in KiCad 9's format, whatever format is asked for. */
-  newFormatOnly?: boolean;
   /** Offer no prompts capability (an older remote server). */
   noPrompts?: boolean;
   /** Called while a design tool runs, before it answers (to act "during the call"). */
@@ -460,16 +458,6 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           return json(res,200,answer);
         }
       }
-      const pa = /^\/v1\/parts\/([^/]+)\/assets$/.exec(url.pathname);
-      if (pa && req.method === "GET") {
-        if (!bearerOk(req)) return unauthorized(res);
-        const a = PART_ASSETS[decodeURIComponent(pa[1])] as { symbol: { text: string } } | undefined;
-        if (!a) return json(res, 404, { ok: false, code: "part_not_found", error: "no such part", fix: "", retryable: false });
-        // Like the server: the symbol in the project's own format when it asks for an older one (unless the part has none older).
-        const sch = Number(url.searchParams.get("sch") ?? "");
-        const text = sch && sch < 20241209 && !opts.newFormatOnly ? a.symbol.text.replace("(version 20241209)", `(version ${sch})`) : a.symbol.text;
-        return json(res, 200, { ok: true, ...a, symbol: { ...a.symbol, text } });
-      }
       json(res, 404, { ok: false, code: "not_found", error: "nothing here", fix: "", retryable: false });
     } catch (err) {
       // Fixed message only. The catch binding is the exception itself, and
@@ -521,22 +509,3 @@ async function importUpload(body: Buffer, headers: http.IncomingHttpHeaders): Pr
     idempotencyKey: typeof key === "string" ? key : null,
   };
 }
-
-const SYMBOL = (name: string) =>
-  `(symbol "${name}" (in_bom yes) (on_board yes)\n    (property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))\n    (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))\n    (symbol "${name}_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))\n  )`;
-
-/** Part assets the fake serves on GET /v1/parts/{id}/assets. */
-export const PART_ASSETS: Record<string, unknown> = {
-  C2040: {
-    part: { id: "C2040", lcsc: "C2040" },
-    symbol: { name: "RP2040", text: `(kicad_symbol_lib (version 20241209) (generator "heypcb")\n  ${SYMBOL("RP2040")}\n)` },
-    footprint: { name: "QFN-56_7x7mm", text: `(footprint "QFN-56" (layer "F.Cu")\n  (pad "1" smd rect (at 0 0) (size 0.2 0.8) (layers "F.Cu"))\n  (model "\${KICAD9_3DMODEL_DIR}/Package_DFN_QFN.3dshapes/QFN-56.step" (offset (xyz 0 0 0)))\n)` },
-    model: { name: "QFN-56_7x7mm.step", contentBase64: Buffer.from("ISO-10303-21; fake step").toString("base64") },
-  },
-  C1525: {
-    part: { id: "C1525", lcsc: "C1525" },
-    symbol: { name: "C_100nF", text: SYMBOL("C_100nF") },
-    footprint: { name: "C_0402", text: `(footprint "C_0402" (layer "F.Cu")\n  (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu"))\n)` },
-    model: null,
-  },
-};

@@ -23,7 +23,7 @@ Every tool is listed under [Tools](#tools).
 | | You say | Your agent calls |
 |---|---|---|
 | **Let HeyPCB design it** | "Build a USB-C powered board for …" | `build_board`, `get_board`, `check_board`, `export`. HeyPCB's server does the engineering: Inky's design agent, parts, placement, routing, DRC/ERC and fab checks. |
-| **Let your agent design it** | "Add an LDO and wire it to the MCU" | Parts and blocks: `search_parts`, `get_part`, `add_parts`, `add_block`, `connect`, `get_netlist`. Layout: `set_board_outline`, `set_board_rules`, `move_part`, `lock_parts`, `add_ground_pour`, `get_board_layout`. Then `check_board` until the board is fab-ready. Each finding names the call that fixes it (`fixWith`). |
+| **Let your agent design it** | "Add an LDO and wire it to the MCU" | Parts and blocks: `search_parts`, `get_part`, `add_parts`, `add_block`, `connect`, `get_netlist`. Layout: `set_board_outline`, `set_board_rules`, `move_part`, `lock_parts`, `add_ground_pour`, `get_board_layout`. Use `check_board` to review findings and suggested fixes (`fixWith`) before ordering. |
 
 ### On heypcb.ai
 
@@ -78,22 +78,25 @@ codex mcp add heypcb -- npx -y @heypcb/mcp && npx -y @heypcb/mcp login
 | Work on a KiCad project in its own folder, edits synced back | ❌ | ✅ `open_kicad_project` |
 | Upload a copy of a KiCad project folder/ZIP, an Altium, Eagle or EasyEDA board, or Altium schematic sheets, from your disk | ✅ `import_project` (your agent runs a curl) | ✅ `upload_project` |
 | Save Gerbers, BOM, CPL, STEP to a folder | ❌ | ✅ `save_export` |
-| HeyPCB parts in the project's own libraries | ❌ | `install_parts` refuses until the parts-assets API exists |
 | KiCad's own DRC/ERC and exports, free and offline | ❌ | ✅ `check_local`, `export_local` |
 
 Use the remote server unless you use Codex or need one of the local tools.
 
 ## Tools
 
-Both servers offer every tool below, with the same names; the local server
-adds [its own](#the-local-server-this-package). Each tool's full description
-and input schema come from the server itself, so your agent always reads the
-current ones.
+These tools use the HeyPCB MCP endpoint at `https://api.heypcb.ai/mcp`.
+Both setups use `tools/list` to discover the current tools and schemas and
+`tools/call` to run them. Access depends on your account, permissions and
+project. The EasyEDA and Altium tools also need their respective clients.
 
-Seven tools run paid engine work, at what the same work costs on heypcb.ai:
-`build_board`, `ask_inky`, `answer_decision`, `check_board`, `route_board`,
-`place_parts` and `preview_placement` (`estimate` prices them first).
-`run_board_script` is billed by engine seconds, and `easyeda_step` and
+Before connecting, the local server shows a summary of the remote tools.
+It replaces those summaries with the server's list when connected and adds
+[local tools](#the-local-server-this-package) for files and devices.
+
+HeyPCB charges for design and engineering work through `build_board`,
+`ask_inky`, `answer_decision`, `check_board`, `route_board`, `place_parts`
+and `preview_placement`. Use `estimate` to check supported operations first.
+`run_board_script` is billed by engine seconds. `easyeda_step` and
 `altium_step` are billed like an Inky turn.
 
 The data reads are priced per use, from the same balance:
@@ -107,10 +110,8 @@ The data reads are priced per use, from the same balance:
 
 The same read again that UTC day, a refusal, a limit or a read that found
 nothing costs nothing. Opening a Circuit World picture link costs 1¢, and a
-3D model file 5¢. Each tool states its price in its own description, and
-`GET https://api.heypcb.ai/v1/prices` lists every price. Every other tool
-says it is free in its own description; the design and layout tools are
-rate-limited.
+3D model file 5¢. See [current API prices](https://api.heypcb.ai/v1/prices)
+for data and engineering rates. Usage limits apply.
 
 <details>
 <summary><b>Let HeyPCB design it</b></summary>
@@ -153,7 +154,7 @@ rate-limited.
 | `remove_parts` | Delete parts from the design and the board. |
 | `set_part_value` | Change one part's value in place. |
 | `rename_part` | Rename a designator everywhere: design, nets, schematic and board. |
-| `source_parts` | Give every unsourced part an orderable LCSC part. |
+| `source_parts` | Find orderable LCSC matches for unsourced parts. |
 | `connect` | Connect pins (REF.PIN) into named nets. |
 | `disconnect` | Remove pins from every net they are on. |
 | `list_blocks` | HeyPCB's proven circuit blocks (USB-C power, regulators, MCU modules…). Costs 1¢ a read. |
@@ -164,7 +165,7 @@ rate-limited.
 | `get_netlist` | Every net with its pins, class, drivers and current grade. |
 | `get_design_summary` | The design in one compact read: parts, nets, counts, unsourced parts. |
 | `get_schematic` | One schematic page as text, with the page list. |
-| `tidy_schematic` | Re-lay the schematic's hand-placed symbols with HeyPCB's own layout. |
+| `tidy_schematic` | Rearrange symbols on the schematic. |
 | `get_capable_pins` | Which MCU pins can carry a function (UART, I2C, SPI, PWM…) and are free. |
 
 </details>
@@ -176,7 +177,7 @@ rate-limited.
 |---|---|
 | `set_board_outline` | Set the board's outline in mm (rect, rounded, circle, polygon…), with corner mounting holes. |
 | `set_board_rules` | Set the copper layers, HDI, metal core or flex, thickness, colours and finish, and the design rules, e.g. JLCPCB's. |
-| `move_part` | Move parts on the board: x/y, a shift, beside a pin, against an edge; a routed board keeps its routing. |
+| `move_part` | Move parts to coordinates, by an offset, beside a pin or against an edge. |
 | `lock_parts` | Pin parts where they are so place_parts keeps them. |
 | `unlock_parts` | Release locked parts. |
 | `set_placement_rules` | Say where parts go: edges, locks, caps by a pin, signal chains, rings and grids. |
@@ -186,7 +187,7 @@ rate-limited.
 | `add_keepout` | Keep an area clear of tracks, vias, pads, pours or parts. |
 | `rip_up_net` | Delete a net's tracks and vias so it can be routed again. |
 | `stitch_vias` | Stitch a net's pours together with a grid of vias. |
-| `tune_lengths` | Match lengths of a bus or a differential pair with meanders, kept only when DRC holds. |
+| `tune_lengths` | Match trace lengths on a bus or differential pair and check the result. |
 | `add_text` | Write text on the board (silkscreen, copper or mask). |
 | `add_mounting_hole` | Put a screw hole (M2–M4) on the board. |
 | `tidy_silkscreen` | Re-place every silkscreen designator beside its part, clear of pads and openings. |
@@ -202,7 +203,7 @@ rate-limited.
 | `preview_board` | A CAD view of the board: chosen layers, highlighted nets and parts, open connections, cropped. |
 | `inspect_net` | A net measured: status, copper per layer, vias, every open connection pin to pin. |
 | `inspect_part` | A part measured: place, edge gaps, neighbours, open pins, the nearest cap to each supply pin. |
-| `check_placement` | Grade the placement: decoupling, crystals, connectors at edges; each finding names its fix. |
+| `check_placement` | Check part placement and review suggested fixes. |
 | `check_routing` | Grade routed copper against pairs, matched lengths and impedance the net classes state. |
 | `undo` | Undo the last change to a project. |
 | `list_history` | Every change the board can go back through, and what redo can put back. |
@@ -210,7 +211,7 @@ rate-limited.
 | `redo` | Put back changes undo or restore_board took back. |
 | `save_checkpoint` | Save the whole board under a label, past the 50 changes the history keeps. |
 | `delete_checkpoint` | Delete a saved checkpoint. |
-| `get_guide` | The playbook for designing a board with these tools yourself. |
+| `get_guide` | Read the usage guide for a design task. |
 
 </details>
 
@@ -219,9 +220,9 @@ rate-limited.
 
 | Tool | What it does |
 |---|---|
-| `import_project` | Imports a board file from this computer as a new HeyPCB project, with its parts, nets, tracks and vias. |
+| `import_project` | Get an upload link and instructions for importing a file as a new HeyPCB project. |
 | `check_stock` | Says whether this board can be built N times: stock, order quantity, price and alternates for each BOM line. Costs 2¢ a stock check. |
-| `production_pack` | Builds everything needed to make this board N times as one zip, and says what is in it. |
+| `production_pack` | Prepare a ZIP of production files for the requested quantity and list its contents. |
 | `search_circuit_world` | Finds published Circuit World boards that match what the user wants. Costs 1¢ a search. |
 | `clone_circuit_world_board` | Copies a published Circuit World board into the user's account as a new project. Costs 10¢ a copy. |
 
@@ -232,10 +233,10 @@ rate-limited.
 
 | Tool | What it does |
 |---|---|
-| `tidy_tracks` | Straightens tracks already on the board: collinear fragments become one segment, and a staircase becomes one exact 0/45/90 run when it still clears. |
-| `list_board_scripts` | Lists board scripts that made a board like this one better, from HeyPCB's shared library and this account's kept scripts. |
-| `run_board_script` | Runs a Python script against a scratch copy of the board and applies it only when the accept gate says the board is no worse. |
-| `redraw_schematic` | Draws the schematic again from the design, then checks the netlist, updates the board and runs ERC. |
+| `tidy_tracks` | Simplify routed tracks while preserving clearance. |
+| `list_board_scripts` | Find board scripts available to your account for a similar task. |
+| `run_board_script` | Try a Python script on a copy of the board. Only changes that pass the board checks can be applied. |
+| `redraw_schematic` | Regenerate the schematic from the design and review connectivity and ERC results. |
 
 </details>
 
@@ -250,7 +251,7 @@ rate-limited.
 | `set_product_brief` | Records what this product is and what the user decided, so later builds start from those words. |
 | `generate_enclosure` | Designs and builds the case for this board, or revises the case it has, and checks it. |
 | `configure_product` | Changes the product at its current revision in one save and one build. |
-| `try_product_script` | Tries a build123d script part on a scratch copy of the product before it is saved. |
+| `try_product_script` | Preview a scripted part on a copy of the product before saving it. |
 | `get_product_build` | Reads a product build's verdict, findings and files, or where a build that is still running is. |
 | `list_product_versions` | Lists the product document's saved versions, newest first. |
 | `restore_product_version` | Restores the product document to a saved version as a new revision, then builds it. |
@@ -269,11 +270,9 @@ rate-limited.
 | `build_firmware` | Compiles the board's firmware on HeyPCB's engine and returns errors, sizes and the files it made. |
 | `simulate_firmware` | Builds the board's firmware and runs it on a simulated copy of this board for a bounded time. |
 
-Builds and simulations are free (60 an hour). RP2040, RP2350 and AVR
-boards run on HeyPCB's server; STM32F0/F1/F4/F7/G0/G4/H7/L0/L4, nRF52840 and nRF52832 boards on the
-engine's Renode; ESP32-C3, the classic ESP32 and the ESP32-S3 on QEMU (serial,
-pins, buttons and I2C parts; no typed serial); the ESP32-C6 on QEMU as serial
-output only. Another MCU is built, not simulated.
+Builds and simulations are free within your account's limits. Simulation
+support depends on the board's MCU. Check `get_firmware` for your board and
+`simulate_firmware` for the supported inputs and outputs.
 Writing code comes with paid plans; building and simulating are open to an
 account exactly when the editor's Code tab offers it Build and Simulate.
 When the real board is on your desk, the serial tools of this package talk
@@ -316,7 +315,6 @@ logic of its own. It adds the tools that need your files:
 | `upload_project` | Imports a project from this computer as a new, separate HeyPCB project: a one-off copy. A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). Altium schematic sheets with no board (a `.SchDoc`, or the `.PrjPcb` or folder of a project with no `.PcbDoc` here) come in as a schematic-only project, the schematic drawn over a new blank board ([see below](#uploading-altium-schematic-sheets-with-no-board)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
-| `install_parts` | Refuses before writing until the server exposes a supported parts-assets API. |
 | `check_local` | KiCad's own DRC or ERC on the project here, with `kicad-cli`: free, no network. A fast pre-check; `check_board` stays the full verification. |
 | `export_local` | Gerbers (+ drill), BOM, pick-and-place or STEP from the project here, with `kicad-cli`. |
 | `restore_local` | Puts back files a sync backed up before HeyPCB's changes replaced them. |
@@ -330,6 +328,28 @@ It needs Node.js 18 or newer and nothing else. Everything it uses is bundled
 into one file. `check_local` and `export_local` also need KiCad 8 or newer
 installed (`kicad-cli` on `PATH`, or in KiCad's standard install folder).
 The serial tools run on macOS and Linux and use the system's own `stty`.
+
+### Which requests leave this computer?
+
+The local server uses these routes on the configured HeyPCB API host.
+
+| Request | When the client uses it |
+|---|---|
+| `POST /mcp` | Connect, discover tools and prompts, and send MCP requests. |
+| `GET /mcp` | The MCP SDK checks for a separate event stream. HeyPCB returns events with the POST request. |
+| `POST /oauth/device/code` | Start device sign-in. |
+| `POST /oauth/token` | Complete sign-in or renew it. |
+| `POST /oauth/revoke` | Revoke the saved sign-in on logout. |
+| `GET /v1/me` | Check the account after sign-in or with `status`. |
+| `POST /v1/projects/import` | Upload a copy with `upload_project` or create a project when binding a folder. |
+| `GET /v1/projects/{id}/files/manifest` | Check which project files changed. |
+| `GET /v1/projects/{id}/files/{path}` | Download a project file during sync. |
+| `PUT /v1/projects/{id}/files` | Upload local changes during sync. |
+| `GET /v1/projects/{id}/exports/{kind}` | Download a file with `save_export`. |
+
+Upload previews, `check_local`, `export_local`, `restore_local`,
+`unbind_kicad_project` and the serial tools run locally. They send no files
+or serial data to HeyPCB. A later sync can upload restored project files.
 
 ### Preview an upload
 
@@ -484,9 +504,10 @@ keeps the folder in sync:
 - **a file you save in KiCad while a call runs is never overwritten**:
   HeyPCB's version is written beside it as `<file>.heypcb-new`, and syncing
   waits until you choose (`on_conflict: "take_heypcb"` or `"keep_local"`).
-  The same choice resolves an edit made on heypcb.ai and here at once;
-- `install_parts` is listed and refuses before it writes anything, because
-  the API does not yet serve the part files it needs.
+  The same choice resolves an edit made on heypcb.ai and here at once.
+
+Sync transfers project files. It does not install additional parts into
+local KiCad libraries.
 
 The project stays a normal KiCad project: open it in KiCad at any time.
 List files you never want uploaded in a `.heypcbignore` next to the
@@ -610,8 +631,7 @@ npx @heypcb/mcp status      who this computer is signed in as
   the project that lists it, and each sheet it sends, for the child sheets
   its sheet symbols name. It never looks at a network path a project names.
 - **Writes**, in a bound project folder, the files HeyPCB changed (after
-  backing up the old ones in `.heypcb/backup/`), `.heypcb/` itself, the
-  `heypcb` libraries and lib-table entries `install_parts` adds, and
+  backing up the old ones in `.heypcb/backup/`), `.heypcb/` itself and
   `exports/` for `export_local`. It never writes outside the project folder
   there, never through a link that leads out of it, and never over a file
   you changed since the last sync.
@@ -643,9 +663,7 @@ The server then returns `write_outcome_unknown` with `inspectWith`, which
 names the read to make before sending another edit. It never repeats that
 write by itself. Reads are safe to retry. An operation that is still
 running is picked up with its existing turn, job or handle, not started
-again. A dropped connection is noticed at once. One that goes silent is
-noticed after 90 seconds, since HeyPCB's server sends a sign of life at
-least every 15 seconds while a call runs.
+again. A dropped connection is noticed at once. A silent connection times out after 90 seconds by default.
 
 ## Billing
 
@@ -656,18 +674,15 @@ reads (parts, stock, datasheets, the web, Circuit World and the libraries)
 cost 1¢ to 10¢ each, as [Tools](#tools) lists; a trial's free usage pays
 for them first. The local tools are free.
 
-You can set a spending cap: `--max-spend` for the whole session, or
-`_meta.heypcb.maxCost` on one call. HeyPCB's server cannot enforce these
-caps yet, so while any cap is set (even zero), the local server refuses
-every call that might be charged and sends nothing. Free reads such as
-`whoami`, `estimate` and `get_board` still work, and so do the local tools.
-Without a cap, nothing changes.
+To restrict spending, pass `--max-spend` for the session or
+`_meta.heypcb.maxCost` for one call. Any limit, including zero, blocks
+potentially charged calls locally. A positive limit does not authorize
+spending up to that amount. Free reads such as `whoami`, `estimate` and
+`get_board` still work, as do the local tools.
 
-The local server sends a key with each call, but that key does not stop
-HeyPCB from charging twice. If a write's reply is lost, read the board back
-before you send the write again; never just resend it. The session's
-spending total counts only charges the server reported. If the server sent
-no billing data, the total says it was not measured; it does not show zero.
+If a write's reply is lost, read the board back before repeating it. A
+second call can incur another charge. The session total includes only
+reported charges and says when no measurements are available.
 
 ## Troubleshooting
 
@@ -682,14 +697,10 @@ no billing data, the total says it was not measured; it does not show zero.
 
 ## Source
 
-The source is at https://github.com/HeyPCB/heypcb-mcp. Issues and pull
-requests are welcome there; see `CONTRIBUTING.md`, and send security
-reports as described in `SECURITY.md`. Every push to its `main` branch is
-a release: its CI publishes the package to npm with provenance, so npm
-links each version to the commit and the build that made it, and tags the
-commit with a GitHub release. HeyPCB's own repository keeps a copy of the
-package and merges this repository's `main` into it; a release can also
-arrive from there as one commit, only on top of everything already here.
+The [public repository](https://github.com/HeyPCB/heypcb-mcp) welcomes
+issues and pull requests. See `CONTRIBUTING.md` for development instructions
+and `SECURITY.md` for private security reports. Each release includes npm
+provenance linking the package to the commit and build that produced it.
 
 <details>
 <summary><b>Development</b></summary>
