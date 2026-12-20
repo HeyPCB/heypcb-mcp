@@ -154,6 +154,11 @@ const NAMES: Array<[string, string]> = [
   ["attach_file", "Keep a completed upload in the board’s uploads folder."],
   ["import_reference_mesh", "Add an uploaded GLB to the product at its current document revision."],
   ["get_circuit_world_activity", "Read public issues, suggested fixes and pull requests for a Circuit World board."],
+  ["get_publication", "Read whether a board is published to Circuit World and what publishing it would do."],
+  ["publish_board", "Publish a board to Circuit World, or publish a new version with release notes."],
+  ["get_publish_result", "Collect a pending publish without repeating it."],
+  ["list_circuit_world_versions", "List a Circuit World board’s versions, newest first, with their notes."],
+  ["unpublish_board", "Take a board off Circuit World, with its versions, when the owner asks."],
 ];
 
 export const OFFLINE_CATALOG: Tool[] = NAMES.map(([name, summary]) => ({

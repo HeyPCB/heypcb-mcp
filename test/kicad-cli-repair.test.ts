@@ -90,11 +90,11 @@ test("a lower total cannot hide new findings, an uncleared selection or worse le
 });
 
 test("real repair_local preview, stale settings, invalid selection, locks, backup and verified apply", async t => {
-  const cli = await findKicadCli().catch(() => null);
-  if (!cli || cli.major < 10) {
-    if (process.env.HEYPCB_REQUIRE_KICAD_CLI === "1") assert.fail("KiCad 10 is required");
-    return t.skip("requires KiCad 10");
-  }
+  const cli = await findKicadCli().catch(err => {
+    if (process.env.HEYPCB_REQUIRE_KICAD_CLI === "1") throw err;
+    return null;
+  });
+  if (!cli) return t.skip("kicad-cli is not installed");
   const home = tmpDir();
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const config = configFor("https://example.invalid/mcp");
@@ -109,6 +109,11 @@ test("real repair_local preview, stale settings, invalid selection, locks, backu
   await fs.writeFile(pro, settings);
   const call = async (extra = {}) => (await callLocalTool(ctx, "repair_local", { path: root, ...extra })).structuredContent!;
   const preview = await call();
+  if (cli.major < 10) {
+    assert.equal(preview.code, "kicad_too_old");
+    assert.equal(await fs.readFile(pcb, "utf8"), bad);
+    return;
+  }
   assert.equal(preview.written, false);
   const candidates = preview.candidates as { kind: string; id: string }[];
   assert.deepEqual(candidates.map(c => c.kind), ["track_width"]);

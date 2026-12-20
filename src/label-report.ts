@@ -175,7 +175,7 @@ export function compareFabrication(before: Plot[], after: Plot[]) {
     for (const { path, data } of files) {
       const drill = data.subarray(0, 3).toString("ascii") === "M48";
       if (!drill && !data.subarray(0, 2048).includes("TF.FileFunction,Copper,")) continue;
-      const stream = data.toString("latin1").replace(/^(?:G04 Created by KiCad .* date |%TF\.CreationDate,|G04 #@! TF\.CreationDate,|; DRILL file KiCad .* date |; #@! TF\.CreationDate,).*$/gm, "");
+      const stream = data.toString("latin1").replace(/^(?:G04 Created by KiCad .* date |%TF\.CreationDate,|G04 #@! TF\.CreationDate,|; DRILL file (?:KiCad .*|\{KiCad [^}\r\n]+\}) date |; #@! TF\.CreationDate,).*$/gm, "");
       layers.set(path, sha256(Buffer.from(stream, "latin1")));
       if (drill) drills++;
       else copper++;

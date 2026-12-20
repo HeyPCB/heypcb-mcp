@@ -32,6 +32,10 @@ const cli = await findKicadCli().catch((err) => {
   return null;
 });
 const needsKicad = { skip: cli ? false : "kicad-cli is not installed" };
+// blinky10 and bomfab were saved by KiCad 10. Older CLIs can still
+// exercise board edits and parity on blinky2 and read bomfab's KiCad 8 schematic.
+const needsBoard10 = { skip: cli && cli.major < 10 ? `KiCad 10 board format (this is ${cli.version})` : needsKicad.skip };
+const blinky = cli && cli.major < 10 ? "blinky2" : "blinky10";
 const needsRender = { skip: !cli ? "kicad-cli is not installed" : cli.major < 9 ? `kicad-cli pcb render came with KiCad 9 (this is ${cli.version})` : false };
 
 function ctx(home: string) {
@@ -46,7 +50,7 @@ async function call(home: string, name: string, args: Record<string, unknown>): 
 }
 
 for (const fixture of ["blinky2", "blinky10"]) {
-  test(`a text add_text_local writes into ${fixture} loads in KiCad and adds no DRC finding`, needsKicad, async () => {
+  test(`a text add_text_local writes into ${fixture} loads in KiCad and adds no DRC finding`, fixture === "blinky10" ? needsBoard10 : needsKicad, async () => {
     const home = tmpDir();
     const root = await copyFixture(fixture, home);
     const before = await call(home, "check_local", { path: root, kind: "drc", compare: true });
@@ -70,7 +74,7 @@ for (const fixture of ["blinky2", "blinky10"]) {
 
 test("beside a wide text (size 1 3), add_text_local moves off it, and KiCad's DRC finds no overlap", needsKicad, async () => {
   const home = tmpDir();
-  const root = await copyFixture("blinky10", home);
+  const root = await copyFixture(blinky, home);
   const file = path.join(root, "blinky.kicad_pcb");
   const wide = '\t(gr_text "WWWW" (at 115 106 0) (layer "F.SilkS") (uuid "5ee0a0f0-0000-4000-8000-000000000001") (effects (font (size 1 3) (thickness 0.15))))\n';
   await fsp.writeFile(file, (await fsp.readFile(file, "utf8")).replace(/\)\s*$/, `${wide})\n`));
@@ -107,7 +111,7 @@ test("check_local keeps the ERC report and answers the same schematic from it; D
 
 test("a root schematic kicad-cli cannot load leaves DRC on the board alone, saying why; parity asked for is refused naming schematicParity: false", needsKicad, async () => {
   const home = tmpDir();
-  const root = await copyFixture("blinky10", home);
+  const root = await copyFixture(blinky, home);
   const sch = path.join(root, "blinky.kicad_sch");
   const lines = (await fsp.readFile(sch, "utf8")).split("\n");
   // A merge left half done: kicad-cli cannot parse the schematic.
@@ -177,7 +181,7 @@ const BOMFAB_CPL = [
   "",
 ].join("\n");
 
-test("export_local fab on a board with part fields, with KiCad: one BOM row per part, CPL.csv its placements, the drill files plated and non-plated apart", needsKicad, async () => {
+test("export_local fab on a board with part fields, with KiCad: one BOM row per part, CPL.csv its placements, the drill files plated and non-plated apart", needsBoard10, async () => {
   const home = tmpDir();
   const root = await copyFixture("bomfab", home);
   const r = await call(home, "export_local", { path: root, kind: "fab" });
@@ -231,7 +235,7 @@ test("a part the board alone leaves out takes its own manufacturer and descripti
   assert.deepEqual(r.body.leftOut.find((l: { reason: string }) => l.reason === "dnpBoard").refs, ["R2"]);
 });
 
-test("a part with one unit marked Do Not Populate, which kicad-cli still lists by its other unit, stays in both CSVs and in no leftOut, with KiCad", needsKicad, async () => {
+test("a part with one unit marked Do Not Populate, which kicad-cli still lists by its other unit, stays in both CSVs and in no leftOut, with KiCad", needsBoard10, async () => {
   const home = tmpDir();
   const root = await copyFixture("bomfab", home);
   const file = path.join(root, "bomfab.kicad_sch");
@@ -249,7 +253,7 @@ test("a part with one unit marked Do Not Populate, which kicad-cli still lists b
   assert.ok(!cpl.leftOut.some((l: { refs: string[] }) => l.refs.includes("U1")), JSON.stringify(cpl.leftOut));
 });
 
-test("a board whose plot settings use the drill/place file origin gets its drill files and CPL.csv in that frame too, with KiCad", needsKicad, async () => {
+test("a board whose plot settings use the drill/place file origin gets its drill files and CPL.csv in that frame too, with KiCad", needsBoard10, async () => {
   const home = tmpDir();
   const root = await copyFixture("bomfab", home);
   const file = path.join(root, "bomfab.kicad_pcb");
@@ -270,8 +274,8 @@ test("a board whose plot settings use the drill/place file origin gets its drill
 
 test("export_local proves the saved blinky label in the actual legend plot and writes a review", needsRender, async () => {
   const home = tmpDir();
-  const root = await copyFixture("blinky10", home);
-  const baseline = await copyFixture("blinky10", tmpDir());
+  const root = await copyFixture(blinky, home);
+  const baseline = await copyFixture(blinky, tmpDir());
   const added = await call(home, "add_text_local", { path: root, text: "REV A", sizeMm: 1 });
   assert.equal(added.isError, false, JSON.stringify(added.body));
   const args = { path: root, baseline, kind: "fab", labelReportDir: home };
@@ -292,7 +296,7 @@ test("export_local proves the saved blinky label in the actual legend plot and w
 
 test("a checked package verifies every checkout file, never replacing the source or an existing destination", needsRender, async () => {
   const home = tmpDir();
-  const root = await copyFixture("blinky10", home);
+  const root = await copyFixture(blinky, home);
   const { createHash } = await import("node:crypto");
   async function manifest(dir: string): Promise<{ path: string; sha256: string; bytes: number }[]> {
     const entries = [];

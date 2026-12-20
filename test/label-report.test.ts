@@ -46,7 +46,7 @@ test("copper and drill comparison accepts fresh timestamps but rejects changed c
   function stream(date: string, drill = "X1Y2", copper = "X1Y2D01*") {
     return [
       { path: "front.gbr", data: Buffer.from("%TF.FileFunction,Copper,L1,Top*%\n%TF.CreationDate," + date + "*%\n" + copper) },
-      { path: "board.drl", data: Buffer.from("M48\n; #@! TF.CreationDate," + date + "\n" + drill) },
+      { path: "board.drl", data: Buffer.from("M48\n; DRILL file {KiCad 9.0.9} date " + date + "\n; #@! TF.CreationDate," + date + "\n" + drill) },
     ];
   }
   assert.deepEqual(compareFabrication(stream("today"), stream("tomorrow")), { copperPlots: 1, drillFiles: 1 });

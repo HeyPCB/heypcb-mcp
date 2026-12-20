@@ -13,6 +13,16 @@ agent will notice.
   Use `verify_only: true` with the id and path to check a previous upload.
   An uncertain import no longer suggests retrying the write.
 
+- Five more of HeyPCB's remote tools are in the tool list: `get_publication`,
+  `publish_board`, `get_publish_result`, `list_circuit_world_versions` and
+  `unpublish_board`. An agent can now publish a board to Circuit World,
+  update it with a new version and its notes, list its versions and take
+  it down, without the website.
+
+- Label reviews accept KiCad 9's drill-file timestamp format. A new
+  timestamp alone no longer fails the comparison. Changed drill commands,
+  changed copper and missing layers still fail it.
+
 - The local tools make a missing output folder when it lands inside the
   folder the server runs in (an agent's working folder), as they already did
   inside your home folder. Outside both, a folder must still exist. Keys

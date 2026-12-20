@@ -276,6 +276,11 @@ With approval, send the same message and project, the returned `baseRevision` an
 | `search_circuit_world` | Finds published Circuit World boards that match what the user wants. Costs 1¢ a search. |
 | `clone_circuit_world_board` | Copies a published Circuit World board into the user's account as a new project. Costs 10¢ a copy. |
 | `get_circuit_world_activity` | Read public issues, suggested fixes and pull requests for a Circuit World board. |
+| `get_publication` | Read whether a board is published to Circuit World and what publishing it would do. |
+| `publish_board` | Publish a board to Circuit World, or publish a new version with release notes. |
+| `get_publish_result` | Collect a pending publish without repeating it. |
+| `list_circuit_world_versions` | List a Circuit World board’s versions, newest first, with their notes. |
+| `unpublish_board` | Take a board off Circuit World, with its versions, when the owner asks. |
 
 </details>
 

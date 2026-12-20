@@ -22,11 +22,12 @@ test("label_local refuses markup, hidden lines, arbitrary coordinates and invali
 });
 
 test("real label_local reopens a staged text, preserves every unrelated byte and refuses duplicate, stale and locked edits", async t => {
-  const cli = await findKicadCli().catch(() => null);
-  if (cli?.major !== 10) {
-    if (process.env.HEYPCB_REQUIRE_KICAD_CLI === "1") assert.fail("KiCad 10 is required");
-    return t.skip("requires KiCad 10");
-  }
+  const cli = await findKicadCli().catch(err => {
+    if (process.env.HEYPCB_REQUIRE_KICAD_CLI === "1") throw err;
+    return null;
+  });
+  if (!cli) return t.skip("kicad-cli is not installed");
+  if (cli.major > 10) return t.skip("requires KiCad 10 pcbnew");
   const home = tmpDir();
   t.after(() => fs.rm(home, { recursive: true, force: true }));
   const root = await copyFixture("blinky2", home);
@@ -34,6 +35,11 @@ test("real label_local reopens a staged text, preserves every unrelated byte and
   const original = await fs.readFile(pcb, "utf8");
   const call = label(home, root);
   const preview = await call();
+  if (cli.major < 10) {
+    assert.equal(preview.code, "kicad_too_old");
+    assert.equal(await fs.readFile(pcb, "utf8"), original);
+    return;
+  }
   assert.equal(preview.ok, true, JSON.stringify(preview));
   assert.equal(preview.written, false);
   assert.equal(preview.drcRun, false);
