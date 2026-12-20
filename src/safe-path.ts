@@ -1,11 +1,19 @@
 /**
- * Where `save_export` may write, judged on where the bytes would really land
- * (the real path, every link resolved), never on how the path is spelled:
+ * Where `save_export` and the local tools that write a folder
+ * (`fetch_circuit_world_board`, `export_local`, `render_local`) may write,
+ * judged on where the bytes would really land (the real path, every link
+ * resolved), never on how the path is spelled:
  *
- * - inside your home folder: allowed; missing folders are created;
- * - outside it: only into a folder that already exists and is writable;
- * - a path spelled inside your home folder whose links lead outside it is
- *   refused (`symlink_escape`): no link is followed into another place;
+ * - inside your home folder, or inside the folder this server runs in (its
+ *   working folder, the agent's own when the agent starts it; never a disk's
+ *   top, where some clients start their servers): allowed; missing folders
+ *   are created (2026-12-20: a benchmark's agent worked in
+ *   /Users/Shared/…/L1 and its fetch into L1/out/kicad was refused);
+ * - outside both: only into a folder that already exists and is writable;
+ * - a path spelled inside your home folder whose links lead outside it (and
+ *   outside the working folder) is refused (`symlink_escape`): no link is
+ *   followed into another place. A link in the working folder that leads
+ *   elsewhere is judged where it leads, as any path outside both;
  * - a few folders that hold secrets (~/.ssh, ~/.gnupg, ~/.aws, …, and this
  *   package's own sign-in folder) are refused wherever they are reached from.
  *
@@ -53,17 +61,64 @@ async function realOrNull(p: string): Promise<string | null> {
 }
 
 /**
- * The real folder to write into, created if it is missing and inside home.
- * Throws RefusalError with a fix the agent can act on.
+ * Refuses `real` (a path with every link resolved, which need not exist) when
+ * it is one of the folders that hold secrets, this package's sign-in folder
+ * (`protectedDirs`) or inside one, wherever it was reached from. Nothing is
+ * made or read but the protected folders' own real paths.
  */
-export async function resolveTargetDir(input: unknown, opts: { home?: string; cwd?: string; extraSecretDirs?: string[]; protectedDirs?: string[]; platform?: NodeJS.Platform } = {}): Promise<string> {
+export async function refuseProtected(real: string, opts: { home?: string; extraSecretDirs?: string[]; protectedDirs?: string[]; platform?: NodeJS.Platform } = {}): Promise<void> {
   const home = path.resolve(opts.home ?? os.homedir());
+  const platform = opts.platform ?? process.platform;
+  const realHome = (await realOrNull(home)) ?? home;
+  for (const s of [...SECRET_DIRS, ...(opts.extraSecretDirs ?? [])]) {
+    const secret = path.join(realHome, ...s.split("/"));
+    if (insideOn(real, secret, platform)) {
+      throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(secret, realHome)}: it holds keys or sign-ins.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
+    }
+  }
+  for (const p of opts.protectedDirs ?? []) {
+    const realP = (await realOrNull(p)) ?? path.resolve(p);
+    if (insideOn(real, realP, platform)) {
+      throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(realP, realHome)}: it holds this computer's HeyPCB sign-in.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
+    }
+  }
+}
+
+export type TargetOptions = {
+  home?: string;
+  /** The folder this server runs in (default `process.cwd()`): relative paths start there, and a missing folder may be made inside it. */
+  cwd?: string;
+  extraSecretDirs?: string[];
+  protectedDirs?: string[];
+  platform?: NodeJS.Platform;
+  /** false: check the folder and answer its real path without making anything (it may not exist yet). Default true. */
+  make?: boolean;
+};
+
+/**
+ * The working folder a missing folder may be made in: the server's own, unless
+ * it is a disk's top (`/`, `C:\`), which would let every folder on the disk in.
+ */
+function workFolder(cwd: string): string | null {
+  return path.parse(cwd).root === cwd ? null : cwd;
+}
+
+/**
+ * The real folder to write into, created if it is missing and inside home or
+ * the working folder (unless `make` is false). Throws RefusalError with a fix
+ * the agent can act on.
+ */
+export async function resolveTargetDir(input: unknown, opts: TargetOptions = {}): Promise<string> {
+  const home = path.resolve(opts.home ?? os.homedir());
+  const cwd = path.resolve(opts.cwd ?? process.cwd());
   const platform = opts.platform ?? process.platform;
   if (typeof input !== "string" || !input.trim()) {
     throw new RefusalError(refusal("bad_dir", "`dir` is empty.", "Pass the folder to save into as `dir` (an absolute path, or ~/…)."));
   }
-  const abs = path.resolve(opts.cwd ?? process.cwd(), expandHome(input.trim(), home));
+  const abs = path.resolve(cwd, expandHome(input.trim(), home));
   const realHome = (await realOrNull(home)) ?? home;
+  const work = workFolder(cwd);
+  const realWork = work ? ((await realOrNull(work)) ?? work) : null;
 
   // The nearest folder that exists, and what is still to be made under it.
   let existing = abs;
@@ -87,28 +142,24 @@ export async function resolveTargetDir(input: unknown, opts: { home?: string; cw
   const real = path.join(realExisting, ...rest);
   const lexicallyHome = inside(abs, home) || inside(abs, realHome);
   const reallyHome = inside(real, realHome);
+  // The working folder by its real path: what is made there lands there, wherever the agent spelled it from.
+  const reallyWork = realWork !== null && inside(real, realWork);
 
-  for (const s of [...SECRET_DIRS, ...(opts.extraSecretDirs ?? [])]) {
-    const secret = path.join(realHome, ...s.split("/"));
-    if (insideOn(real, secret, platform)) {
-      throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(secret, realHome)}: it holds keys or sign-ins.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
-    }
-  }
-  for (const p of opts.protectedDirs ?? []) {
-    const realP = (await realOrNull(p)) ?? path.resolve(p);
-    if (insideOn(real, realP, platform)) {
-      throw new RefusalError(refusal("protected_dir", `HeyPCB does not write into ${tilde(realP, realHome)}: it holds this computer's HeyPCB sign-in.`, "Choose another folder for `dir`, such as ~/Downloads or the project's own folder."));
-    }
-  }
-  if (lexicallyHome && !reallyHome) {
+  await refuseProtected(real, { home, extraSecretDirs: opts.extraSecretDirs, protectedDirs: opts.protectedDirs, platform });
+  if (lexicallyHome && !reallyHome && !reallyWork) {
     throw new RefusalError(
       refusal("symlink_escape", `${tilde(abs, home)} is inside your home folder, but a link on the way leads to ${real}, outside it.`, "Pass the real folder you mean as `dir` (no links), or a folder inside your home folder.")
     );
   }
-  if (!reallyHome) {
+  if (!reallyHome && !reallyWork) {
     if (rest.length) {
+      const where = realWork ? `outside your home folder and the folder this server runs in (${realWork})` : "outside your home folder";
       throw new RefusalError(
-        refusal("outside_home_missing", `${real} does not exist, and outside your home folder HeyPCB only writes into a folder that already exists.`, "Create the folder first, or pass a folder inside your home folder (it is created for you).")
+        refusal(
+          "outside_home_missing",
+          `${real} does not exist, and ${where} HeyPCB only writes into a folder that already exists.`,
+          `Create the folder first, or pass a folder inside your home folder${realWork ? ` or inside ${realWork}` : ""} (it is created for you).`
+        )
       );
     }
     try {
@@ -122,7 +173,8 @@ export async function resolveTargetDir(input: unknown, opts: { home?: string; cw
     if (!st.isDirectory()) throw new RefusalError(refusal("not_a_folder", `${tilde(real, realHome)} is a file, not a folder.`, "Pass a folder as `dir`; the file name comes from HeyPCB."));
     return real;
   }
-  // Inside home: make what is missing, one level at a time, never through a link.
+  if (opts.make === false) return real;
+  // Inside home or the working folder: make what is missing, one level at a time, never through a link.
   let cur = realExisting;
   for (const part of rest) {
     cur = path.join(cur, part);

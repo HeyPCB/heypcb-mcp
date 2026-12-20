@@ -125,7 +125,12 @@ function entryData(
   return zip.subarray(dataAt, dataAt + compressedBytes);
 }
 
-function readEntries(file: string, zip: Buffer): Map<string, ArchiveEntry> {
+// The upload limits remain independent of the larger read-only catalogue download.
+export function readCatalogueZip(zip: Buffer): Map<string, ArchiveEntry> {
+  return readEntries("Circuit World", zip, 256 * 1024 * 1024, 512 * 1024 * 1024);
+}
+
+function readEntries(file: string, zip: Buffer, entryLimit = MAX_PROJECT_BYTES, totalLimit = MAX_ARCHIVE_UNCOMPRESSED_BYTES): Map<string, ArchiveEntry> {
   const eocd = findEocd(file, zip);
   if (zip.readUInt16LE(eocd + 4) !== 0 || zip.readUInt16LE(eocd + 6) !== 0) {
     throw invalidArchive(file, "multi-disk ZIPs are unsupported");
@@ -194,12 +199,12 @@ function readEntries(file: string, zip: Buffer): Map<string, ArchiveEntry> {
       at = next;
       continue;
     }
-    if (uncompressedBytes > MAX_PROJECT_BYTES) {
-      throw invalidArchive(file, `${name} expands beyond 50 MiB`);
+    if (uncompressedBytes > entryLimit) {
+      throw invalidArchive(file, `${name} expands beyond ${entryLimit / 1048576} MiB`);
     }
     total += uncompressedBytes;
-    if (total > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-      throw invalidArchive(file, "the archive expands beyond 100 MiB");
+    if (total > totalLimit) {
+      throw invalidArchive(file, `the archive expands beyond ${totalLimit / 1048576} MiB`);
     }
     const compressed = entryData(
       file,

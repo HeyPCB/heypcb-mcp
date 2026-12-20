@@ -1,8 +1,8 @@
 /**
  * A bound workspace end to end, through the local server against the fake
  * host: binding, the sync round trip, the conflict refusal and both ways
- * out of it, the save-during-a-call guard, backups and restore, automatic
- * part installs, and a server without the file API.
+ * out of it, the save-during-a-call guard, backups and restore, existing
+ * local libraries, and a server without the file API.
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +13,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { CredentialStore } from "../src/credentials.ts";
 import { startServer } from "../src/server.ts";
-import { Auth } from "../src/auth.ts";
+import { Auth, deviceLogin, logout } from "../src/auth.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { FileApi, Workspace, Workspaces, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
 import { startFakeHeypcb, type FakeOptions } from "./fake-heypcb.ts";
@@ -56,6 +56,31 @@ async function bound(fakeOpts: FakeOptions = {}, serveOpts: { maxSpend?: number 
   assert.equal(opened.isError, undefined, JSON.stringify(opened.structuredContent));
   return { ...s, root, id: sc(opened).project.id as string, opened };
 }
+
+test("the README lists exactly the API requests the client makes for sign-in, sync and export", async () => {
+  const { fake, home, root, id, call } = await bound({
+    acceptTokens: new Set([TEST_KEY]),
+    tokenAnswers: [{ status: 200, body: { access_token: "access", refresh_token: "refresh", expires_in: 3600 } }],
+  });
+  const config = configFor(fake.mcpUrl);
+  const store = new CredentialStore(path.join(home, "device.json"));
+  await deviceLogin(config, store, { print: () => {}, openBrowser: () => false, sleep: async () => {} });
+  assert.equal((await logout(config, store)).revoked, true);
+
+  await fsp.appendFile(path.join(root, "blinky.kicad_pcb"), "\n");
+  assert.equal((await call("add_parts", { project: id, parts: ["C2040"] })).isError, undefined);
+  assert.equal((await call("save_export", { project: id, kind: "kicad", dir: home })).isError, undefined);
+
+  const readme = await fsp.readFile("README.md", "utf8");
+  const documented = [...readme.matchAll(/^\| `([A-Z]+ \/[^`]+)` \|/gm)].map((m) => m[1]);
+  const observed = fake.requests.map((r) => {
+    const route = r.path.replace(`/projects/${id}/`, "/projects/{id}/")
+      .replace("/files/blinky.kicad_pcb", "/files/{path}")
+      .replace("/exports/kicad", "/exports/{kind}");
+    return `${r.method} ${route}`;
+  });
+  assert.deepEqual([...new Set(observed)].sort(), documented.sort());
+});
 
 test("open_kicad_project uploads once, writes the binding and .gitignore, and reuses it on the next call", async () => {
   const { fake, root, id, opened, call } = await bound();
@@ -732,18 +757,19 @@ test("restore_local lists the backups and puts one back, backing up what it repl
   assert.equal(sc(missing).code, "no_backup");
 });
 
-test("unavailable part installation is advertised and refuses before it writes", async () => {
-  const { root, id, call, client } = await bound();
-  const listed = (await client.listTools()).tools.find((t) => t.name === "install_parts");
-  assert.ok(listed);
-  assert.match(listed.description ?? "", /parts_assets_unsupported/);
+test("a cached install_parts call stays local and add_parts syncs only project files", async () => {
+  const { root, id, call, client, fake } = await bound();
+  assert.ok(!(await client.listTools()).tools.some((t) => t.name === "install_parts"));
   const original = await read(root, "sym-lib-table");
+  const before = fake.requests.length;
   const refused = await call("install_parts", { path: root, parts: ["C2040"] });
   assert.equal(sc(refused).code, "parts_assets_unsupported");
   assert.equal(sc(refused).written, false);
+  assert.equal(fake.requests.length, before, "the local path must never reach HeyPCB");
   const res = await call("add_parts", { project: id, parts: ["C2040"] });
   assert.equal(res.isError, undefined);
-  assert.equal((res._meta as any).heypcb.local.install_failed[0].code, "parts_assets_unsupported");
+  assert.equal((res._meta as any).heypcb.local.install_failed, undefined);
+  assert.match(await read(root, "blinky.kicad_pcb"), /C2040/);
   assert.equal(await read(root, "sym-lib-table"), original);
   await assert.rejects(fsp.stat(path.join(root, "heypcb.kicad_sym")));
 });

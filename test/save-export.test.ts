@@ -242,6 +242,36 @@ test("inside home: a missing folder is created; outside home: only an existing, 
   assert.equal(await resolveTargetDir(outside, { home }), outside);
 });
 
+test("inside the folder the server runs in, a missing folder is created too; a disk's top is no such folder", async (t) => {
+  const { home, outside } = layout();
+  const work = path.join(outside, "L1");
+  await fsp.mkdir(home, { recursive: true });
+  await fsp.mkdir(work, { recursive: true });
+  // The benchmark's dir: two missing levels under the agent's own folder, outside home.
+  const made = await resolveTargetDir(path.join(work, "out", "kicad"), { home, cwd: work });
+  assert.equal(made, path.join(work, "out", "kicad"));
+  assert.ok((await fsp.stat(made)).isDirectory());
+  assert.equal(await resolveTargetDir("rel/sub", { home, cwd: work }), path.join(work, "rel", "sub"), "a relative dir starts there");
+  // Checked without making: the real path it would be, and nothing on disk.
+  assert.equal(await resolveTargetDir(path.join(work, "later", "x"), { home, cwd: work, make: false }), path.join(work, "later", "x"));
+  assert.equal(await fsp.stat(path.join(work, "later")).then(() => true, () => false), false);
+  // Beside it, outside home: today's rule, and the fix names both places.
+  await refusedWith(resolveTargetDir(path.join(outside, "L2", "out"), { home, cwd: work }), "outside_home_missing");
+  await assert.rejects(resolveTargetDir(path.join(outside, "L2", "out"), { home, cwd: work }), (e: unknown) => e instanceof RefusalError && e.refusal.fix.includes(work));
+  // A server started at the disk's top gives no folder: the rule stays home's alone.
+  await refusedWith(resolveTargetDir(path.join(outside, "L3", "out"), { home, cwd: path.parse(outside).root }), "outside_home_missing");
+  // The folders that hold secrets are refused there as anywhere.
+  await refusedWith(resolveTargetDir(path.join(work, "signin", "x"), { home, cwd: work, protectedDirs: [path.join(work, "signin")] }), "protected_dir");
+  if (process.platform === "win32") return t.skip("symlinks need privileges on Windows");
+  // A link in the working folder that leads elsewhere is judged where it leads: an existing writable folder is fine, a missing one is not made.
+  const away = path.join(outside, "away");
+  await fsp.mkdir(away);
+  await fsp.symlink(away, path.join(work, "link"));
+  assert.equal(await resolveTargetDir(path.join(work, "link"), { home, cwd: work }), away);
+  await refusedWith(resolveTargetDir(path.join(work, "link", "new"), { home, cwd: work }), "outside_home_missing");
+  assert.equal(await fsp.stat(path.join(away, "new")).then(() => true, () => false), false);
+});
+
 test("no link is followed out of the home folder, and secret folders are refused", async (t) => {
   if (process.platform === "win32") return t.skip("symlinks need privileges on Windows");
   const { home, outside } = layout();

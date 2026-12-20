@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CredentialStore } from "../src/credentials.ts";
-import { startServer, type Running } from "../src/server.ts";
+import { LOCAL_NOTE, startServer, type Running } from "../src/server.ts";
 import { agentHeader } from "../src/remote.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
 import { SERIAL_TOOLS } from "../src/serial.ts";
@@ -62,6 +62,9 @@ test("lists the remote tools 1:1 (names, schemas, descriptions) and adds the loc
   const instructions = client.getInstructions() ?? "";
   assert.match(instructions, /Fake HeyPCB remote: use echo\./, "the remote server's instructions are passed on");
   assert.match(instructions, /upload_project/);
+  // The local fast path leads, so an agent reads it before the remote server's engine tools.
+  assert.ok(instructions.startsWith(LOCAL_NOTE), "LOCAL_NOTE comes first");
+  assert.ok(instructions.indexOf("Fake HeyPCB remote") > LOCAL_NOTE.length - 1, "the remote's instructions follow it");
 });
 
 test("forwards a call with the bearer and returns the result untouched", async () => {

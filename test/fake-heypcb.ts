@@ -3,10 +3,11 @@
  * server on POST /mcp (the official SDK, stateless Streamable HTTP, as the
  * contract's remote server is), the device-code and token endpoints, and the
  * REST routes the local tools call — the import, exports, the project file
- * API (revisions, 409 on a stale base), part assets — and a charge ledger
+ * API (revisions, 409 on a stale base) — and a charge ledger
  * keyed by idempotency key. Everything it receives is recorded; each import
  * upload also parsed (`imports`): the file as sent, its name and type.
  */
+import { buildZip } from "../src/zip.ts";
 import http from "node:http";
 import { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -74,8 +75,34 @@ export const DESIGN_TOOLS: Tool[] = [
   },
 ];
 
+/** Circuit World's search and its copy into the account, as the remote server answers them (fetch_circuit_world_board calls the copy). */
+export const WORLD_TOOLS: Tool[] = [
+  {
+    name: "search_circuit_world",
+    description: "Finds published Circuit World boards; each row says its licence and, for an imported board, where it came from.",
+    inputSchema: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+    annotations: { readOnlyHint: true, idempotentHint: true },
+  },
+  {
+    name: "clone_circuit_world_board",
+    description: "Copies a published Circuit World board into the account as a new project; answers status running while it copies.",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, publication: { type: "object" }, name: { type: "string" } }, required: ["id"] },
+    annotations: { readOnlyHint: false, idempotentHint: false },
+  },
+];
+
 /** Everything the fake's MCP server lists. */
-export const FAKE_TOOLS: Tool[] = [...REMOTE_TOOLS, ...DESIGN_TOOLS];
+export const FAKE_TOOLS: Tool[] = [...REMOTE_TOOLS, ...DESIGN_TOOLS, ...WORLD_TOOLS];
+
+/**
+ * The fake's Circuit World copy: `running` answers of status running first,
+ * then a project holding `files` (the copy is made once per board id), or
+ * `refusal` every time. Its answer carries only the fields HeyPCB's own
+ * clone answer has, with proposeUrl and next: no source. `rows` are what
+ * search_circuit_world answers (`author` and `sourceUrl` on an imported
+ * board).
+ */
+export type CloneScript = { archive?: Buffer; wrongUrl?: boolean; redirect?: boolean; running?: number; files?: Record<string, string | Buffer>; refusal?: Record<string, unknown>; licence?: string; rows?: Array<Record<string, unknown>> };
 
 /** The prompts the fake remote offers (unless `noPrompts`). */
 export const FAKE_PROMPTS: Prompt[] = [
@@ -109,6 +136,7 @@ export type StreamScript = {
 };
 
 export type FakeOptions = {
+  firstSyncAdopted?: boolean;
   /** Bearers /mcp and /v1 accept. Anything else is 401 token_expired. */
   acceptTokens?: Set<string>;
   /** Answers for POST /oauth/token, in order (the last repeats). */
@@ -135,12 +163,12 @@ export type FakeOptions = {
   prices?: Record<string, number>;
   /** Leave `_meta.heypcb.revision` out of results (the client then asks the file list). */
   omitRevision?: boolean;
-  /** Part assets only in KiCad 9's format, whatever format is asked for. */
-  newFormatOnly?: boolean;
   /** Offer no prompts capability (an older remote server). */
   noPrompts?: boolean;
   /** Called while a design tool runs, before it answers (to act "during the call"). */
   duringCall?: (tool: string) => Promise<void> | void;
+  /** clone_circuit_world_board's answers. */
+  clone?: CloneScript;
 };
 
 export type FakeProject = { revision: number; files: Map<string, Buffer>; stem: string };
@@ -156,6 +184,9 @@ export type Fake = {
   streams: Array<{ id: unknown; closed: boolean }>;
   /** Every import upload, parsed, in the order it arrived. */
   imports: ImportUpload[];
+  /** Each clone_circuit_world_board call's arguments, in order, and the `_meta` it came with. */
+  clones: Array<Record<string, unknown>>;
+  cloneMeta: Array<Record<string, unknown>>;
   opts: FakeOptions;
   projects: Map<string, FakeProject>;
   /** Idempotency key → amount charged. */
@@ -205,6 +236,8 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
   const cancelled: unknown[] = [];
   const streams: Fake["streams"] = [];
   const imports: ImportUpload[] = [];
+  const clones: Array<Record<string, unknown>> = [];
+  const cloneMeta: Array<Record<string, unknown>> = [];
   const inflight = new Map<string, AbortController>();
   let tokenIdx = 0;
   let importIdx = 0;
@@ -246,6 +279,12 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
       const args = (req.params.arguments ?? {}) as Record<string, unknown>;
       const name = req.params.name;
       if (DESIGN_TOOLS.some((t) => t.name === name)) return designTool(name, args, (req.params._meta ?? {}) as Record<string, unknown>);
+      if (name === "clone_circuit_world_board") return cloneTool(args, (req.params._meta ?? {}) as Record<string, unknown>);
+      if (name === "search_circuit_world") {
+        const boards = opts.clone?.rows ?? [];
+        const found = { ok: true, query: String(args.query ?? ""), boards, total: boards.length, offset: 0, nextOffset: null, next: [] };
+        return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found, _meta: { heypcb: { billing: { charged: 0.01, balance, unit: "USD" } } } };
+      }
       switch (req.params.name) {
         case "echo":
           return { content: [{ type: "text", text: JSON.stringify(args) }], structuredContent: { echoed: args, meta: req.params._meta ?? null } };
@@ -274,6 +313,33 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
       }
     });
     return s;
+  }
+
+  function cloneTool(args: Record<string, unknown>, meta: Record<string, unknown>) {
+    clones.push(args);
+    cloneMeta.push(meta);
+    const script = opts.clone ?? {};
+    const id = String(args.id ?? "");
+    if (script.refusal) return { isError: true, content: [{ type: "text", text: JSON.stringify(script.refusal) }], structuredContent: script.refusal };
+    if (args.local === true) {
+      const downloadUrl = url + "/api/world/asset/" + (script.wrongUrl ? "another" : id) + "/kicad.zip";
+      const ticket = { ok: true, kind: "catalogue", worldId: id, downloadUrl, downloadAuthorization: "HeyPCB-Clone abc.def", licence: script.licence ?? "CC-BY-4.0" };
+      return { content: [{ type: "text", text: JSON.stringify(ticket) }], structuredContent: ticket };
+    }
+    const calls = clones.filter((c) => c.id === id).length;
+    if (calls <= (script.running ?? 0)) {
+      const running = { ok: true, status: "running", worldId: id, note: "HeyPCB is still copying this board.", next: [`Call clone_circuit_world_board with {"id": "${id}"} again in half a minute.`] };
+      return { content: [{ type: "text", text: JSON.stringify(running) }], structuredContent: running };
+    }
+    const projectId = `prj_world_${id}`;
+    if (!projects.has(projectId)) {
+      const files = new Map<string, Buffer>(Object.entries(script.files ?? { "board.kicad_pcb": "(kicad_pcb (version 20241229))\n" }).map(([k, v]) => [k, Buffer.from(v)]));
+      const pro = [...files.keys()].find((f) => /\.kicad_(pro|pcb)$/.test(f) && !f.includes("/"));
+      projects.set(projectId, { revision: 1, files, stem: pro ? pro.replace(/\.kicad_(pro|pcb)$/, "") : "board" });
+    }
+    // HeyPCB's answer: ok, the clone's own fields (no source), proposeUrl and next.
+    const done = { ok: true, projectId, worldId: id, kind: "catalogue", name: "VME WREN", reused: false, licence: script.licence ?? "CERN-OHL-S-2.0", webUrl: `http://x/p/${projectId}`, worldUrl: `http://x/world/b/${id}`, proposeUrl: `http://x/world/propose/${projectId}`, next: [`The copy is the user's own project ${projectId}.`] };
+    return { content: [{ type: "text", text: JSON.stringify(done) }], structuredContent: done, _meta: { heypcb: { billing: { charged: 0.1, balance, unit: "USD" } } } };
   }
 
   async function designTool(name: string, args: Record<string, unknown>, meta: Record<string, unknown>) {
@@ -322,6 +388,19 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
     const recorded: Recorded = { method: req.method ?? "", path: url.pathname, headers: req.headers, body };
     requests.push(recorded);
     try {
+      if (url.pathname.startsWith("/api/world/asset/")) {
+        if (req.headers.authorization !== "HeyPCB-Clone abc.def") return unauthorized(res);
+        if (opts.clone?.redirect) {
+          res.writeHead(302, { location: "/other" });
+          res.end();
+          return;
+        }
+        const zip = opts.clone?.archive ?? buildZip(Object.entries(opts.clone?.files ?? {}).map(([path, bytes]) => ({ path, data: Buffer.from(bytes) })));
+        res.writeHead(200, { "Content-Type": "application/zip; charset=binary" });
+        res.write(zip);
+        res.end();
+        return;
+      }
       if (url.pathname === "/mcp") {
         if (opts.mcpStatus) return json(res, opts.mcpStatus, { ok: false, code: "not_found", error: "There's nothing at this address.", fix: "HeyPCB is at https://heypcb.ai.", retryable: false });
         if (!bearerOk(req)) return unauthorized(res);
@@ -419,7 +498,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
         if (!p) return json(res, 404, { ok: false, code: "not_found", error: "no such project", fix: "", retryable: false });
         if (req.method === "GET" && fm[2] === "manifest") {
           if (opts.manifestAfterPutFault && p.revision > 1) return json(res, 503, { ok: false, code: "runner_unavailable", error: "manifest unavailable", fix: "", retryable: true });
-          return json(res, 200, listing(p));
+          return json(res, 200, p.revision === 0 ? { ok: true, revision: null, files: [] } : listing(p));
         }
         if (fm[2] && req.method === "GET") {
           const rel = fm[2].split("/").map(decodeURIComponent).join("/");
@@ -445,7 +524,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
             if (opts.dropPutReply) { res.socket?.destroy(); return; }
             return json(res,200,prior.answer);
           }
-          if (b.baseRevision !== rev(p)) return json(res,409,{ok:false,code:"sync_conflict",error:"HeyPCB changed",fix:"",written:false,serverRevision:rev(p)});
+          if (b.baseRevision !== (p.revision === 0 ? null : rev(p))) return json(res,409,{ok:false,code:"sync_conflict",error:"HeyPCB changed",fix:"",written:false,serverRevision:rev(p)});
           const incoming = readZip(Buffer.from(await upload.arrayBuffer()));
           const boardFile = b.board?.path;
           const boardOk = b.board == null
@@ -454,21 +533,12 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           if (!boardOk || b.files.length !== incoming.size || b.files.some((f) => !incoming.has(f.path) || sha(incoming.get(f.path)!) !== f.sha256)) return json(res,422,{ok:false,code:"bad_manifest",error:"manifest differs from zip",fix:"",written:false});
           recorded.sync.delete = [...p.files.keys()].filter((f) => !incoming.has(f));
           p.files = incoming; p.revision++;
-          const answer = {ok:true,revision:rev(p),unchanged:false,changed:b.files.map((f) => f.path),removed:recorded.sync.delete};
+          const answer = {ok:true,revision:rev(p),unchanged:false,changed:b.files.map((f) => f.path),removed:recorded.sync.delete,
+            ...(p.revision === 1 ? {adopted: {ok: opts.firstSyncAdopted ?? true}} : {})};
           if (syncKey) syncReplies.set(syncKey,{signature,answer});
           if (opts.dropPutReply) { res.socket?.destroy(); return; }
           return json(res,200,answer);
         }
-      }
-      const pa = /^\/v1\/parts\/([^/]+)\/assets$/.exec(url.pathname);
-      if (pa && req.method === "GET") {
-        if (!bearerOk(req)) return unauthorized(res);
-        const a = PART_ASSETS[decodeURIComponent(pa[1])] as { symbol: { text: string } } | undefined;
-        if (!a) return json(res, 404, { ok: false, code: "part_not_found", error: "no such part", fix: "", retryable: false });
-        // Like the server: the symbol in the project's own format when it asks for an older one (unless the part has none older).
-        const sch = Number(url.searchParams.get("sch") ?? "");
-        const text = sch && sch < 20241209 && !opts.newFormatOnly ? a.symbol.text.replace("(version 20241209)", `(version ${sch})`) : a.symbol.text;
-        return json(res, 200, { ok: true, ...a, symbol: { ...a.symbol, text } });
       }
       json(res, 404, { ok: false, code: "not_found", error: "nothing here", fix: "", retryable: false });
     } catch (err) {
@@ -490,6 +560,8 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
     cancelled,
     streams,
     imports,
+    clones,
+    cloneMeta,
     opts,
     projects,
     ledger,
@@ -521,22 +593,3 @@ async function importUpload(body: Buffer, headers: http.IncomingHttpHeaders): Pr
     idempotencyKey: typeof key === "string" ? key : null,
   };
 }
-
-const SYMBOL = (name: string) =>
-  `(symbol "${name}" (in_bom yes) (on_board yes)\n    (property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))\n    (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) hide))\n    (symbol "${name}_1_1" (pin passive line (at 0 0 0) (length 2.54) (name "A") (number "1")))\n  )`;
-
-/** Part assets the fake serves on GET /v1/parts/{id}/assets. */
-export const PART_ASSETS: Record<string, unknown> = {
-  C2040: {
-    part: { id: "C2040", lcsc: "C2040" },
-    symbol: { name: "RP2040", text: `(kicad_symbol_lib (version 20241209) (generator "heypcb")\n  ${SYMBOL("RP2040")}\n)` },
-    footprint: { name: "QFN-56_7x7mm", text: `(footprint "QFN-56" (layer "F.Cu")\n  (pad "1" smd rect (at 0 0) (size 0.2 0.8) (layers "F.Cu"))\n  (model "\${KICAD9_3DMODEL_DIR}/Package_DFN_QFN.3dshapes/QFN-56.step" (offset (xyz 0 0 0)))\n)` },
-    model: { name: "QFN-56_7x7mm.step", contentBase64: Buffer.from("ISO-10303-21; fake step").toString("base64") },
-  },
-  C1525: {
-    part: { id: "C1525", lcsc: "C1525" },
-    symbol: { name: "C_100nF", text: SYMBOL("C_100nF") },
-    footprint: { name: "C_0402", text: `(footprint "C_0402" (layer "F.Cu")\n  (pad "1" smd rect (at -0.5 0) (size 0.5 0.5) (layers "F.Cu"))\n)` },
-    model: null,
-  },
-};

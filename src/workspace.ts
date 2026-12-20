@@ -35,7 +35,7 @@ import path from "node:path";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { anySignal, networkRefusal, responseRefusal } from "./http.ts";
-import { collectProject } from "./kicad-files.ts";
+import { collectProject, MAX_PROJECT_BYTES } from "./kicad-files.ts";
 import { refusal, RefusalError, type Refusal } from "./refusal.ts";
 import { pathInside, writeInside } from "./safe-path.ts";
 import { buildZip } from "./zip.ts";
@@ -193,10 +193,28 @@ export async function ignoreInGit(root: string): Promise<boolean> {
 export type RemoteFile = { path: string; sha256: string; bytes?: number };
 export type Listing = { revision: string; files: RemoteFile[] };
 
+/** Compare every path and digest. Keep the reply bounded even for a large project. */
+export function fileDifferences(listing: Listing | null, files: RemoteFile[]) {
+  const hashes = new Map(listing?.files.map((f) => [f.path, f.sha256]));
+  const changed: string[] = [];
+  const missingOnline: string[] = [];
+  for (const file of files) {
+    const hash = hashes.get(file.path);
+    if (hash === undefined) missingOnline.push(file.path);
+    else if (hash !== file.sha256) changed.push(file.path);
+    hashes.delete(file.path);
+  }
+  if (!changed.length && !missingOnline.length && !hashes.size) return null;
+  const summary = (paths: string[]) => ({ count: paths.length, paths: paths.slice(0, 10) });
+  return { matched: files.length - changed.length - missingOnline.length,
+    changed: summary(changed), missingOnline: summary(missingOnline), onlyOnline: summary([...hashes.keys()]) };
+}
+
 function listingOf(body: unknown): Listing | null {
   const b = body as { revision?: unknown; files?: unknown } | null;
   if (!b || typeof b.revision !== "string" || !Array.isArray(b.files)) return null;
   if (b.files.some((f) => !f || typeof f.path !== "string" || !safeRel(f.path) || typeof f.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(f.sha256))) return null;
+  if (new Set(b.files.map((f) => f.path)).size !== b.files.length) return null;
   return { revision: b.revision, files: b.files as RemoteFile[] };
 }
 
@@ -217,11 +235,20 @@ export class FileApi {
     }
   }
 
-  async list(id: string, signal?: AbortSignal): Promise<Listing> {
+  /** Only a confirmed, empty first-sync target has no revision. */
+  async inspect(id: string, signal?: AbortSignal): Promise<Listing | null> {
     const res = await this.fetch(this.url(id, "/manifest"), { headers: { accept: "application/json" } }, "the project's file list", signal);
     if (!res.ok) throw new RefusalError(await responseRefusal(res, "the project's file list", { idempotent: true }));
-    const listing = listingOf(await res.json().catch(() => null));
+    const body = await res.json().catch(() => null);
+    if (body?.ok === true && body.revision === null && Array.isArray(body.files) && body.files.length === 0) return null;
+    const listing = listingOf(body);
     if (!listing) throw new RefusalError(refusal("bad_answer", "HeyPCB answered the file list in a shape this version does not read.", "Update with `npx -y @heypcb/mcp@latest`, then call the tool again."));
+    return listing;
+  }
+
+  async list(id: string, signal?: AbortSignal): Promise<Listing> {
+    const listing = await this.inspect(id, signal);
+    if (!listing) throw new RefusalError(refusal("empty_project", "This project has no synced files yet.", "Check the project id and the first upload before syncing."));
     return listing;
   }
 
@@ -233,16 +260,18 @@ export class FileApi {
   }
 
   /** Upload changed files and deletions against `baseRevision`. A 409 comes back as `conflict`, not thrown. */
-  async put(id: string, baseRevision: string | null, files: Array<{ path: string; data: Buffer; sha256: string }>, del: string[], signal?: AbortSignal, key: string = randomUUID()): Promise<{ conflict: false; listing: Listing } | { conflict: true; revision: string | null }> {
+  async put(id: string, baseRevision: string | null, files: Array<{ path: string; data: Buffer; sha256: string }>, del: string[], signal?: AbortSignal, key: string = randomUUID()): Promise<{ conflict: false; listing: Listing; adopted?: boolean } | { conflict: true; revision: string | null }> {
     const board = files.filter((f) => f.path.endsWith(".kicad_pcb") && !f.path.includes("/"));
     if (board.length > 1) throw new RefusalError(refusal("no_single_board", "A sync needs at most one board file.", "Keep a single board in the project folder before syncing."));
     const form = new FormData();
     form.set("manifest", JSON.stringify({ baseRevision, board: board.length === 1 ? { path: board[0].path, sha256: board[0].sha256, source: "disk" } : null, files: files.map((f) => ({ path: f.path, sha256: f.sha256 })), kicadVersion: null }));
     form.set("mode", "replace");
-    form.set("file", new Blob([new Uint8Array(buildZip(files))], { type: "application/zip" }), "project.zip");
+    const zip = buildZip(files);
+    if (zip.length > MAX_PROJECT_BYTES) throw new RefusalError(refusal("project_too_large", "The project ZIP exceeds 50 MiB.", "Exclude unneeded files with .heypcbignore before uploading.", { zipBytes: zip.length }));
+    form.set("file", new Blob([new Uint8Array(zip)], { type: "application/zip" }), "project.zip");
     const recover = async (): Promise<{ conflict: false; listing: Listing }> => {
       const seen = await this.list(id, signal).catch(() => null);
-      if (seen && seen.files.length === files.length && files.every((f) => seen.files.some((s) => s.path === f.path && s.sha256 === f.sha256)) && del.every((p) => !seen.files.some((f) => f.path === p))) return { conflict: false, listing: seen };
+      if (seen && !fileDifferences(seen, files) && del.every((p) => !seen.files.some((f) => f.path === p))) return { conflict: false, listing: seen };
       throw new RefusalError(refusal("write_outcome_unknown", "The sync reply was lost; the project may already have changed on HeyPCB.", "Do not upload again blindly. Read the project's manifest and resolve which copy to keep first.", { written: null, retryable: false, project: id, idempotencyKey: key }));
     };
     let res: Response;
@@ -264,10 +293,10 @@ export class FileApi {
     }
     // A sync response names its revision, not a file list. Read back the
     // actual manifest, including any normalization, before recording a base.
-    const body = await res.json().catch(() => null) as { revision?: unknown } | null;
+    const body = await res.json().catch(() => null) as { revision?: unknown; adopted?: { ok?: unknown } } | null;
     const listing = await this.list(id, signal).catch(() => null);
     if (!listing || typeof body?.revision !== "string" || listing.revision !== body.revision) return recover();
-    return { conflict: false, listing };
+    return { conflict: false, listing, ...(typeof body.adopted?.ok === "boolean" ? { adopted: body.adopted.ok } : {}) };
   }
 }
 

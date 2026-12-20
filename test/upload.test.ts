@@ -213,6 +213,82 @@ async function snapshot(root: string, prefix = ""): Promise<Record<string, Buffe
   return out;
 }
 
+test("one call fills an empty project and matches every digest, even if the PUT reply is lost", async () => {
+  const root = await makeProject();
+  const archive = await zipProject(root, "shared");
+  const fake = await startFakeHeypcb({ acceptTokens: new Set([TEST_KEY]), dropPutReply: true });
+  closers.push(fake.close);
+  const ctx = ctxFor(fake.mcpUrl);
+  const args = { path: root, project: "empty" };
+  fake.projects.set(args.project, { revision: 0, files: new Map(), stem: "board" });
+  const preview = await uploadProject(ctx, { ...args, dry_run: true });
+  assert.match(String(preview.structuredContent?.next), /upload_project.*dry_run: false/);
+  assert.equal(fake.requests.length, 0);
+  const waiting = await uploadProject(ctx, { ...args, verify_only: true });
+  assert.equal(waiting.structuredContent?.code, "project_mismatch");
+  assert.equal(fake.requests.length, 1);
+  const sent = await uploadProject(ctx, args);
+  assert.equal(sent.structuredContent?.status, "uploaded", JSON.stringify(sent.structuredContent));
+  assert.equal(sent.structuredContent?.verified, true);
+  assert.equal(sent.structuredContent?.adopted, null);
+  assert.equal(sent.structuredContent?.fileCount, EXPECTED.length);
+  assert.equal(sent.structuredContent?.webUrl, ctx.config.webBase + "/p/empty");
+  const again = await uploadProject(ctx, { ...args, path: archive });
+  assert.equal(again.structuredContent?.status, "already_present");
+  const checked = await uploadProject(ctx, { ...args, verify_only: true });
+  assert.equal(checked.structuredContent?.verified, true);
+  fake.editFile("empty", "board.kicad_pcb", "newer online board");
+  const old = await uploadProject(ctx, args);
+  assert.equal(old.structuredContent?.code, "project_mismatch");
+  assert.equal(old.structuredContent?.written, false);
+  assert.deepEqual(old.structuredContent?.differences, {
+    matched: EXPECTED.length - 1, changed: { count: 1, paths: ["board.kicad_pcb"] },
+    missingOnline: { count: 0, paths: [] }, onlyOnline: { count: 0, paths: [] },
+  });
+  fake.projects.get("empty")!.files.delete("board.kicad_pcb");
+  for (let i = 0; i < 15; i++) fake.editFile("empty", "remote" + i + ".kicad_mod", "remote");
+  const different = await uploadProject(ctx, { ...args, verify_only: true });
+  const report = different.structuredContent?.differences as { onlyOnline: { count: number; paths: string[] }; missingOnline: unknown };
+  assert.deepEqual(report.missingOnline, { count: 1, paths: ["board.kicad_pcb"] });
+  assert.equal(report.onlyOnline.count, 15);
+  assert.equal(report.onlyOnline.paths.length, 10);
+  assert.equal(fake.requests.filter((r) => r.method === "PUT").length, 1);
+  assert.equal(fake.imports.length, 0);
+  await assert.rejects(fsp.stat(path.join(root, ".heypcb")), { code: "ENOENT" });
+});
+
+test("a first sync keeps a concurrent edit and distinguishes a failed board read from a failed save", async () => {
+  const root = await makeProject();
+  const fake = await startFakeHeypcb({ acceptTokens: new Set([TEST_KEY]), firstSyncAdopted: false });
+  closers.push(fake.close);
+  const ctx = ctxFor(fake.mcpUrl);
+  for (const project of ["race", "saved"]) fake.projects.set(project, { revision: 0, files: new Map(), stem: "board" });
+  const fetch = ctx.auth.fetch.bind(ctx.auth);
+  ctx.auth.fetch = async (url, init) => {
+    if (init?.method === "PUT" && String(url).includes("/race/")) fake.editFile("race", "other.kicad_pcb", "remote");
+    return fetch(url, init);
+  };
+  const conflict = await uploadProject(ctx, { path: root, project: "race" });
+  assert.equal(conflict.structuredContent?.code, "sync_conflict");
+  assert.equal(fake.projects.get("race")!.files.get("other.kicad_pcb")!.toString(), "remote");
+  const sent = await uploadProject(ctx, { path: await zipProject(root, "shared"), project: "saved" });
+  assert.equal(sent.structuredContent?.verified, true);
+  assert.equal(sent.structuredContent?.adopted, false);
+  assert.match(String(sent.structuredContent?.note), /Files saved and verified/);
+});
+
+test("malformed upload destinations and verification requests never create a project", async () => {
+  const fake = await startFakeHeypcb({ acceptTokens: new Set([TEST_KEY]) });
+  closers.push(fake.close);
+  const root = await makeProject();
+  for (const args of [{ project: "" }, { project: ".." }, { project: null }, { project: "id", name: "new" },
+    { verify_only: true }, { verify_only: "true" }, { project: "id", verify_only: true, dry_run: true }]) {
+    const result = await uploadProject(ctxFor(fake.mcpUrl), { path: root, ...args });
+    assert.equal(result.isError, true);
+  }
+  assert.equal(fake.requests.length, 0);
+});
+
 test("dry_run previews the collection without authentication, network requests or file writes", async (t) => {
   const root = await makeProject();
   await write(root, ".heypcbignore", "libs/my.pretty/C.kicad_mod\n");
@@ -630,6 +706,8 @@ test("a 503 that wrote nothing is sent again with the SAME key; a timeout is nev
   closers.push(timedOut.close);
   const late = await uploadProject(ctxFor(timedOut.mcpUrl), { path: root });
   assert.equal((late.structuredContent as { code: string }).code, "import_timeout");
+  assert.equal(late.structuredContent?.retryable, false);
+  assert.match(String(late.structuredContent?.fix), /list_projects.*verify_only/);
   assert.equal(timedOut.requests.filter((r) => r.path === "/v1/projects/import").length, 1, "a timeout may have imported it: never sent twice");
 
   const refusing = await startFakeHeypcb({

@@ -9,8 +9,7 @@
  * - when the call's `project` is bound to a folder here (open_kicad_project),
  *   the folder is synced around it (workspace.ts): changes here pushed
  *   before; after a call the server marks as changing the design
- *   (`readOnlyHint: false`), HeyPCB's changes pulled back. Part installation remains unavailable
- *   until the server provides a supported assets API.
+ *   (`readOnlyHint: false`), HeyPCB's changes pulled back.
  *   What changed here is added as `_meta.heypcb.local` and one text line.
  *
  * Every request to the remote server also names the agent driving this one,
@@ -25,24 +24,29 @@ import { heypcbMeta, Spend } from "./billing.ts";
 import { OFFLINE_CATALOG } from "./catalog.ts";
 import type { Config } from "./config.ts";
 import { CredentialStore } from "./credentials.ts";
-import type { InstallResult } from "./library.ts";
 import { callLocalTool, LOCAL_TOOL_NAMES, LOCAL_TOOLS, projectId } from "./local-tools.ts";
 import { RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { agentHeader, Remote, type Progress } from "./remote.ts";
 import { callSerialTool, SerialPorts, SERIAL_TOOL_NAMES, SERIAL_TOOLS } from "./serial.ts";
 import { VERSION } from "./version.ts";
+import { WorldRows } from "./world-fetch.ts";
 import { FileApi, NEW_SUFFIX, pull, push, Workspace, WORKSPACE_DIR, Workspaces, type PullResult, type PushResult } from "./workspace.ts";
 
-const LOCAL_NOTE =
-  "This is HeyPCB's local MCP server (@heypcb/mcp). To work on a KiCad project on this computer, call open_kicad_project with its folder first and use the `project` id it returns: " +
+export const LOCAL_NOTE =
+  "This is HeyPCB's local MCP server (@heypcb/mcp). For an existing board (a Circuit World board, or a KiCad project in a folder here) and a small change, the fast path stays on this computer, on boards of any size: " +
+  "fetch_circuit_world_board (a Circuit World board into a new folder) → board_facts_local → render_local → check_local kind drc_erc (the before report) → add_text_local (silkscreen text at a checked clear spot) → check_local kind drc_erc with compare: true (what the change added or removed) → export_local kind fab (Gerbers, BOM.csv, CPL.csv). " +
+  "For local work fetch with id and dir only, using the original ZIP. For a checked label copy preview add_text_local directly on the checkout. After review use add_text_local with the reviewed exact x/y, sourceSha256 and new packageDir. That completes the copy, edit, checks, export, report and hash review together. With an untouched original folder available, skip the separate render and both check calls. After editing, use export_local kind fab with baseline (original folder), verify true and top (PNG path) for fresh checks of both versions, differences, files and image in one call. For one centered horizontal silk label include labelReportDir to recheck the saved label, compare the actual Gerber strokes, audit both CSVs and write REPORT.md. Inspect labelEvidence and checks. " +
+  "Sign-in is needed only for fetch_circuit_world_board and HeyPCB's remote tools; the rest is KiCad's kicad-cli here, free. " +
+  "Which text tool: add_text_local, the fast path's, for text on any silkscreen or fab side (F/B.SilkS, F/B.Fab), placed exact, nearest or auto, as a byte-exact splice that needs no KiCad Python; " +
+  "label_local for a short front label that KiCad 10's pcbnew places and verifies before it is written (preview it first, then apply with its applyRevision). " +
+  "For local PCB repairs use repair_local with just path first (no upload). To sync a KiCad project, call open_kicad_project with its folder first and use the `project` id it returns: " +
   "every HeyPCB tool then keeps that folder in sync (your edits go up before a call, HeyPCB's come back after it, with backups). " +
-  "It also adds upload_project (a one-off copy on HeyPCB of a KiCad project, of an Altium .PcbDoc, Eagle .brd or EasyEDA .json / .epro board here, sent as it is, or of Altium .SchDoc sheets with no board: use it rather than import_project's curl), save_export (HeyPCB's files to a folder here), " +
+  "For a one-off upload from this computer call upload_project with path. After a preview, omit dry_run to send. It handles ZIPs and manifests locally. Keep file bytes and base64 out of chat. " +
+  "If create_project already made an empty KiCad project, pass its id as project to upload_project. To check an uncertain transfer pass path, project and verify_only: true. A preview timeout is no reason to resend. " +
+  "It also adds save_export (HeyPCB's files to a folder here), " +
   "check_local / export_local (KiCad's own DRC, ERC and exports via kicad-cli, free), restore_local and unbind_kicad_project (stop syncing a folder). " +
   "serial_list_ports, serial_open, serial_read, serial_write and serial_close talk to a real board on a serial port here (macOS and Linux): nothing of it passes through HeyPCB. " +
   "A tool that answers ok:false explains itself in `error` and says what to do in `fix`.";
-
-/** Tools whose result names the parts it put on the board, to install locally. */
-const PLACES_PARTS = new Set(["add_parts", "add_block"]);
 
 export type ServeOptions = {
   config: Config | null;
@@ -55,6 +59,7 @@ export type ServeOptions = {
   maxSpend?: number | null;
   /** Test seams. */
   serial?: SerialPorts;
+  localSeams?: { pollMs?: number; cloneDeadlineMs?: number; progressMs?: number };
   home?: string;
   cwd?: string;
   auth?: Auth;
@@ -72,8 +77,6 @@ type LocalReport = {
   conflicts?: string[];
   kept?: string[];
   backup?: string | null;
-  installed?: InstallResult["installed"];
-  install_failed?: InstallResult["failed"];
   sync_error?: Refusal;
 };
 
@@ -99,8 +102,6 @@ function localLine(r: LocalReport): string | null {
     parts.push(`HeyPCB updated ${changed.join(", ")} in ${r.root} (the old copies are in ${path.join(WORKSPACE_DIR, "backup")}).`);
     parts.push(r.open_in_kicad?.length ? `${r.open_in_kicad.join(", ")} ${r.open_in_kicad.length === 1 ? "is" : "are"} open in KiCad: tell the user to reload (File → Revert) before editing, or a save there will overwrite these changes.` : "Tell the user to reload them in KiCad if they are open.");
   }
-  if (r.installed?.length) parts.push(`Installed ${r.installed.length} part${r.installed.length === 1 ? "" : "s"} into the project's heypcb libraries.`);
-  if (r.install_failed?.length) parts.push(`Part assets are unavailable for ${r.install_failed.map((f) => f.part).join(", ")}; existing local libraries were kept.`);
   if (r.sync_error) parts.push(`The folder was not synced after the call: ${r.sync_error.error} ${r.sync_error.fix}`);
   return parts.length ? parts.join(" ") : null;
 }
@@ -114,11 +115,6 @@ function withMeta(result: CallToolResult, add: Record<string, unknown>, line: st
   };
 }
 
-function partsOf(result: CallToolResult): string[] {
-  const p = heypcbMeta(result._meta).parts;
-  return Array.isArray(p) ? p.filter((x): x is string => typeof x === "string" && /^[A-Za-z0-9._:-]{1,64}$/.test(x)) : [];
-}
-
 export async function startServer(transport: Transport, opts: ServeOptions): Promise<Running> {
   const log = opts.log ?? ((line: string) => process.stderr.write(`[heypcb-mcp] ${line}\n`));
   const config = opts.config;
@@ -129,6 +125,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   const serial = opts.serial ?? new SerialPorts();
   const workspaces = config ? new Workspaces(path.join(opts.store.dir, "workspaces.json"), config.apiBase) : null;
   const api = config && auth ? new FileApi({ config, auth }) : null;
+  // The boards search_circuit_world answered through this server: fetch_circuit_world_board records where one came from.
+  const worldRows = new WorldRows();
 
   if (remote) {
     // Ask the remote server for its tools before answering `initialize`, for a
@@ -139,7 +137,8 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     await Promise.race([first, new Promise((r) => setTimeout(r, opts.startupWaitMs ?? 4000))]);
   }
 
-  const instructions = [remote?.instructions, LOCAL_NOTE].filter(Boolean).join("\n\n");
+  // The local server's own fast path leads: an agent reads it before the remote server's, whose tools mostly run on HeyPCB's engine.
+  const instructions = [LOCAL_NOTE, remote?.instructions].filter(Boolean).join("\n\n");
   const server = new Server({ name: "heypcb", version: VERSION }, { capabilities: { tools: { listChanged: true }, prompts: {} }, instructions });
 
   let initialized = false;
@@ -192,7 +191,6 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     // A board on this computer's serial port: no HeyPCB sign-in, no configuration, nothing sent anywhere.
     if (SERIAL_TOOL_NAMES.has(name)) return callSerialTool(serial, name, args, extra.signal);
     if (!config || !auth || !remote || !workspaces || !api) return refusalResult(opts.configRefusal!);
-    if (LOCAL_TOOL_NAMES.has(name)) return callLocalTool({ config, auth, workspaces, home: opts.home, cwd: opts.cwd }, name, args, extra.signal);
     const token = req.params._meta?.progressToken;
     const relay = (p: Progress) => {
       if (token === undefined) return;
@@ -200,6 +198,12 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
         .sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: p.progress, ...(p.total !== undefined ? { total: p.total } : {}), ...(p.message !== undefined ? { message: p.message } : {}) } })
         .catch(() => {});
     };
+    // A local tool gets the link to HeyPCB, this session's spend and the call's own _meta (fetch_circuit_world_board
+    // clones through them, under the caller's maxCost and idempotency key), the search rows seen, and the call's progress.
+    if (LOCAL_TOOL_NAMES.has(name)) {
+      const meta = req.params._meta as Record<string, unknown> | undefined;
+      return callLocalTool({ config, auth, workspaces, home: opts.home, cwd: opts.cwd, remote, spend, meta, worldRows, progress: relay, ...opts.localSeams }, name, args, extra.signal);
+    }
     const prepared = spend.prepare(name, req.params._meta as Record<string, unknown> | undefined);
     if ("refusal" in prepared) return refusalResult(prepared.refusal);
     const meta = prepared.meta;
@@ -240,10 +244,6 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
         try {
           pulled = await pull(ws, api, { knownRevision: typeof heypcbMeta(res._meta).revision === "string" ? (heypcbMeta(res._meta).revision as string) : null, signal: extra.signal });
           Object.assign(local, report(ws, pushed, pulled));
-          const parts = PLACES_PARTS.has(name) ? partsOf(res) : [];
-          if (parts.length) {
-            local.install_failed = parts.map((part) => ({ part, code: "parts_assets_unsupported", error: "The current API does not serve installable part assets; existing libraries were kept." }));
-          }
         } catch (err) {
           if (!(err instanceof RefusalError)) throw err;
           local.sync_error = err.refusal;
@@ -267,6 +267,7 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     }
 
     if (name === "whoami" && !result.isError) result = withMeta(result, { session: spend.summary() }, spend.line());
+    if (name === "search_circuit_world") worldRows.note(result);
     // A call that reached the remote server may have shown it has (other) tools now.
     notifyIfChanged();
     return result;

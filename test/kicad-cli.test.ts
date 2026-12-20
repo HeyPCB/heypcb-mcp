@@ -13,7 +13,7 @@ import { Auth } from "../src/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { checkFileVersion, cliCandidates, findKicadCli, readCheckResult, readReport } from "../src/kicad-cli.ts";
-import { checkLocal, exportLocal, installPartsTool } from "../src/local-tools.ts";
+import { callLocalTool, checkLocal, exportLocal } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { copyFixture, readZip, tmpDir } from "./helpers.ts";
 
@@ -138,12 +138,15 @@ test("export_local cpl and bom write CSVs", needsKicad, async () => {
   const home = tmpDir();
   const root = await copyFixture("blinky2", home);
   const cpl = await exportLocal(ctx(home), { path: root, kind: "cpl" });
-  assert.match(await fsp.readFile((cpl.structuredContent as { path: string }).path, "utf8"), /R1.*R2|R2.*R1/s);
+  const placed = cpl.structuredContent as { path: string; leftOut: Array<{ reason: string; refs: string[] }> };
+  assert.equal(await fsp.readFile(placed.path, "utf8"), "Designator,Mid X,Mid Y,Layer,Rotation,Value,Footprint\nR1,110.000000,-100.000000,Top,0.000000,1k,R_0603\n");
+  // R2 is on this fixture's board only: the sheet contains just R1, so no BOM row buys R2 and no CPL row places it.
+  assert.deepEqual(placed.leftOut.map((l) => [l.reason, l.refs]), [["notInSchematic", ["R2"]]]);
   const bom = await exportLocal(ctx(home), { path: root, kind: "bom" });
-  assert.match(await fsp.readFile((bom.structuredContent as { path: string }).path, "utf8"), /R1/);
+  assert.equal(await fsp.readFile((bom.structuredContent as { path: string }).path, "utf8"), "Comment,Designator,Footprint,Quantity\n1k,R1,R_0603,1\n");
 });
 
-test("unavailable public installer refuses before path/auth/network access and preserves project files", async () => {
+test("a stale install_parts call refuses before path/auth/network access and preserves project files", async () => {
   const home = tmpDir();
   const root = await copyFixture("blinky2", home);
   const snapshot = async (dir: string): Promise<Array<[string, string]>> => {
@@ -161,7 +164,7 @@ test("unavailable public installer refuses before path/auth/network access and p
   context.auth.bearer = async () => { authOrNetworkCalls++; throw new Error("Installer must refuse before authentication"); };
   context.auth.fetch = async () => { authOrNetworkCalls++; throw new Error("Installer must not request unavailable assets"); };
   let pathReads = 0;
-  const res = await installPartsTool(context, { get path() { pathReads++; return root; }, parts: ["C2040", "C1525"] });
+  const res = await callLocalTool(context, "install_parts", { get path() { pathReads++; return root; }, parts: ["C2040", "C1525"] });
   assert.equal(res.isError, true);
   const body = res.structuredContent as { code: string; written: boolean; retryable: boolean };
   assert.equal(body.code, "parts_assets_unsupported");
@@ -170,4 +173,23 @@ test("unavailable public installer refuses before path/auth/network access and p
   assert.equal(pathReads, 0, "unsupported installation must not inspect or create the target path");
   assert.equal(authOrNetworkCalls, 0);
   assert.deepEqual(await snapshot(root), before);
+});
+
+test("a board-only DNP flag removes that part from both assembly files without changing the originals", needsKicad, async () => {
+  const home = tmpDir();
+  const root = await copyFixture("blinky2", home);
+  const board = path.join(root, "blinky.kicad_pcb");
+  const text = (await fsp.readFile(board, "utf8")).replace("(attr smd)", "(attr smd dnp)");
+  await fsp.writeFile(board, text);
+  for (const kind of ["cpl", "bom"]) {
+    const result = await exportLocal(ctx(home), { path: root, kind });
+    const body = result.structuredContent as { path: string; leftOut: Array<{ reason: string; refs: string[] }> };
+    const csv = await fsp.readFile(body.path, "utf8");
+    assert.doesNotMatch(csv, /\bR1\b/);
+    assert.deepEqual(body.leftOut.find((l) => l.reason === "dnpBoard")?.refs, ["R1"], kind);
+    // R2 is on this fixture's board only (the sheet contains just R1): in no BOM row, so placed by no CPL row either.
+    if (kind === "cpl") assert.deepEqual(body.leftOut.find((l) => l.reason === "notInSchematic")?.refs, ["R2"]);
+    assert.equal(csv.split("\n").length, 2, `${kind}: its header alone`);
+  }
+  assert.equal(await fsp.readFile(board, "utf8"), text);
 });

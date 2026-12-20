@@ -9,13 +9,18 @@
  *   or of Altium schematic sheets with no board (board-files.ts, 2026-11-30).
  *   `upload_kicad_project`, its old name, is the same tool.
  * - `save_export`          a HeyPCB export saved to a folder here.
- * - `install_parts`        HeyPCB parts into the project's own libraries (library.ts).
- * - `check_local`, `export_local`  KiCad's own kicad-cli, free, no network (kicad-cli.ts).
+ * - `label_local`         preview or add a local front silkscreen label.
+ * - `repair_local`        preview or apply local PCB edits with refilled DRC.
+ * - `check_local`, `export_local`  KiCad's own kicad-cli, free, no network (kicad-local.ts).
  * - `restore_local`        put back files a sync backed up.
+ * - `fetch_circuit_world_board`, `board_facts_local`, `render_local`,
+ *   `add_text_local`  an existing board of any size worked on in its own
+ *   folder, from Circuit World to order files (board-tools.ts).
  *
- * The REST calls use the same bearer the proxy uses; none of these does any
- * design work itself.
+ * The REST calls use the same bearer the proxy uses. Repairs are offline.
  */
+import { labelLocal } from "./label-local.ts";
+import { repairLocal } from "./repair-local.ts";
 import { randomUUID } from "node:crypto";
 import { promises as fsp } from "node:fs";
 import path from "node:path";
@@ -23,13 +28,17 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Auth } from "./auth.ts";
 import { projectUrl, type Config } from "./config.ts";
 import { anySignal, chunksOf, networkRefusal, neverSent, responseRefusal, sleep } from "./http.ts";
-import { runCheck, runExport, LOCAL_EXPORT_KINDS, type LocalExportKind } from "./kicad-cli.ts";
+import type { Spend } from "./billing.ts";
+import { BOARD_TOOL_NAMES, BOARD_TOOLS, callBoardTool, CHECK_LOCAL_TOOL, EXPORT_LOCAL_TOOL, type BoardToolContext } from "./board-tools.ts";
+import type { Progress } from "./kicad-local.ts";
+import type { Remote } from "./remote.ts";
+import type { WorldRows } from "./world-fetch.ts";
 import { collectBoard, designAtFile, designInFolder, listedBoardPaths, locateUpload, projectBoards, realPath, within, type AltiumSheets, type BoardFormat, type ForeignDesign, type UploadTarget } from "./board-files.ts";
 import { collectKicadArchive } from "./kicad-archive.ts";
 import { collectProject, expandHome, locateProject, MAX_PROJECT_BYTES, tilde, type Collection } from "./kicad-files.ts";
 import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
-import { FileApi, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
+import { FileApi, fileDifferences, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
 import { buildZip, ZipLimitError } from "./zip.ts";
 
 export const EXPORT_KINDS = ["gerbers", "kicad", "bom", "cpl", "step"] as const;
@@ -45,7 +54,9 @@ const UPLOAD_SCHEMA: Tool["inputSchema"] = {
       type: "string",
       description: "The project's folder, a KiCad project .zip, or one file of it: a KiCad .kicad_pro / .kicad_pcb / .kicad_sch, an Altium .PrjPcb, .PcbDoc or .SchDoc, an Eagle (or KiCad 3) .brd, or an EasyEDA .json / .epro. Absolute, or starting with ~/.",
     },
-    name: { type: "string", description: "The project's name on HeyPCB. Default: the project's or board's file name." },
+    name: { type: "string", description: "Name for a new copy only. Defaults to the project's or board's file name." },
+    project: { type: "string", description: "Optional existing HeyPCB project id for a KiCad folder or ZIP. Upload only into an empty first-sync target. A matching copy is verified and differing files are never overwritten." },
+    verify_only: { type: "boolean", default: false, description: "With project, compare the local files with the online manifest without uploading. Requires sign-in. Use after an uncertain transfer." },
     dry_run: { type: "boolean", default: false, description: "Preview the upload locally without signing in, sending files or creating a project. Default false." },
   },
   required: ["path"],
@@ -53,7 +64,7 @@ const UPLOAD_SCHEMA: Tool["inputSchema"] = {
 };
 const UPLOAD_ANNOTATIONS = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 
-const ALL_LOCAL_TOOLS: Tool[] = [
+export const LOCAL_TOOLS: Tool[] = [
   {
     name: "open_kicad_project",
     title: "Open a KiCad project",
@@ -102,7 +113,9 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     name: "upload_project",
     title: "Upload a board or project",
     description:
-      "Upload a board or project from this computer to HeyPCB as a NEW, separate HeyPCB project (a copy: nothing syncs back). To work on a KiCad project in its folder, use open_kicad_project instead. " +
+      "Upload a board or project from this computer in one call. The local client handles the ZIP and file hashes. Never put file bytes in chat. " +
+      "By default this creates a new HeyPCB copy. For an existing empty KiCad project supply project. With project and verify_only: true, just compare paths and hashes, even if board preview timed out. " +
+      "This does not bind a folder or publish a board. For ongoing sync use open_kicad_project. " +
       "`path` is the project's folder, one of its files, or a KiCad project's ZIP (never unpacked; only the project's files go up); ~ is your home folder. " +
       "A KiCad project goes up zipped: the board, the root schematic and every sub-sheet it names, the .kicad_pro, .kicad_dru, sym-lib-table / fp-lib-table and the project-local libraries they name — " +
       "never 3D models, backups, .kicad_prl or what .heypcbignore names. " +
@@ -110,7 +123,7 @@ const ALL_LOCAL_TOOLS: Tool[] = [
       "An Altium project's folder or .PrjPcb whose .PcbDoc is here sends the .PrjPcb with the .PcbDoc and .SchDoc files it lists; HeyPCB converts the board, and reads the sheets only onto a board with nothing on it yet. " +
       "With no board here (a .SchDoc, or the .PrjPcb or folder of a project with no .PcbDoc here), Altium sheets come in as a schematic-only project: HeyPCB reads their parts and connections and draws the schematic, over a new blank board with no layout. A project's sheets go zipped with its .PrjPcb: the project file, every .SchDoc it lists, and the sheets their sheet symbols name that it does not list. A .SchDoc, or a folder of them, that a .PrjPcb lists (one in its folder, in a folder beside it or in the two above) goes with the rest of the project's; a .SchDoc no project lists goes as it is, with the sheets its sheet symbols name; a folder with no project sends every .SchDoc in it, read as one design. A sheet the design needs (one the project lists, or one a sheet symbol names) that is not here, or lies outside the folder the upload holds, stops the upload. " +
       "At most 50 MB. Free; the new project counts toward the plan's board limit. " +
-      "Returns the new project's id (use it as `project` in the other tools), its web link, the format and the files sent. Each upload makes a new project. " +
+      "Returns the project's id, web link, format and details of the transfer or verification. " +
       "With dry_run: true, only preview the selected files and their byte sizes, file count and total uncompressed bytes, skipped files and missing references. " +
       "No sign-in, network requests or file writes; no project is created. Missing references remain informational. A later upload collects the files again.",
     inputSchema: UPLOAD_SCHEMA,
@@ -145,58 +158,51 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     annotations: { title: "Save an export to disk", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
   {
-    name: "install_parts",
-    title: "Install parts into the project's libraries",
+    name: "label_local",
+    title: "Preview or add a local front silkscreen label",
     description:
-      "Copy HeyPCB parts — symbol, footprint and 3D model — into the KiCad project's own libraries (heypcb.kicad_sym, heypcb.pretty/, heypcb.3dshapes/) and add a `heypcb` library to its sym-lib-table and fp-lib-table with ${KIPRJMOD} paths, so the project opens with every part resolved on a computer without HeyPCB. " +
-      "Symbols merge by name (never duplicated); a part already installed is updated only when HeyPCB's files changed. On a folder bound with open_kicad_project, add_parts and add_block run this by themselves. " +
-      "`parts`: LCSC codes (C2040) or HeyPCB part ids from search_parts / get_part. Returns each part's heypcb:<symbol> and heypcb:<footprint> ids. " +
-      "Until HeyPCB's API serves part assets, calling this refuses before it writes anything (parts_assets_unsupported).",
+      "For a local KiCad 10 PCB, find an open spot for one front silkscreen label. " +
+      "Use it for a short front label (F.SilkS, one line of plain ASCII) that KiCad's own pcbnew should place and verify before it is written; " +
+      "for the back, a fab layer, a spot you name (exact or nearest) or a computer without KiCad's pcbnew Python, use add_text_local. " +
+      "First pass path, text and optional sizeMm. " +
+      "Review the proposed position. Apply with the same arguments plus applyRevision from the preview. " +
+      "Verifies the staged text in KiCad and creates a backup. No upload or copper rewrite. Requires KiCad 10 pcbnew Python. Run DRC and inspect the plotted silk separately.",
     inputSchema: {
       type: "object",
       properties: {
         path: PATH_PROP,
-        parts: { type: "array", items: { type: "string", minLength: 1, maxLength: 64 }, minItems: 1, maxItems: 50, description: "LCSC codes or HeyPCB part ids." },
+        text: { type: "string", minLength: 1, maxLength: 64, description: "Single line of plain ASCII letters, numbers, spaces or . + - _ / : ( )" },
+        sizeMm: { type: "number", minimum: 0.8, maximum: 10, description: "Height in mm, up to three decimal places. Default 1.5." },
+        applyRevision: { type: "string", pattern: "^[a-f0-9]{64}$", description: "Only on apply. Use the revision for these exact words, size and project." },
       },
-      required: ["path", "parts"],
+      required: ["path", "text"],
       additionalProperties: false,
     },
-    annotations: { title: "Install parts into the project's libraries", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    annotations: { title: "Label local PCB", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
   {
-    name: "check_local",
-    title: "KiCad DRC / ERC here",
+    name: "repair_local",
+    title: "Preview or apply checked KiCad repairs here",
     description:
-      "Run KiCad's own DRC (kind drc, on the .kicad_pcb) or ERC (kind erc, on the root .kicad_sch) on the project here with kicad-cli: free, no network, nothing uploaded. " +
-      "A fast pre-check after edits; check_board on HeyPCB stays the full verification (placement, power, fab readiness). Needs KiCad 8 or newer installed. " +
-      "Returns passed, counts {errors, warnings, unconnected} and findings [{severity, type, message, where:[{text, x, y}]}] (mm), errors first.",
-    inputSchema: {
-      type: "object",
-      properties: { path: PATH_PROP, kind: { type: "string", enum: ["drc", "erc"], description: "drc (the board) or erc (the schematic)." } },
-      required: ["path", "kind"],
-      additionalProperties: false,
-    },
-    annotations: { title: "KiCad DRC / ERC here", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  },
-  {
-    name: "export_local",
-    title: "Export with KiCad here",
-    description:
-      "Make manufacturing files from the project here with KiCad's kicad-cli: free, no network. kind: gerbers (a zip of the Gerbers, with the board's own plot settings, and the drill files), bom (CSV from the schematic), cpl (pick-and-place CSV, mm, both sides), step (3D model). " +
-      "`dir` defaults to the project's exports/ folder; an existing file is kept (the new one gets -2, -3…) unless `overwrite` is true. Needs KiCad 8 or newer. For HeyPCB's own fab-checked files use save_export.",
+      "Diagnose a LOCAL KiCad PCB without uploading. Call FIRST with just path, before open_kicad_project. Runs kicad-cli DRC with zones refilled. " +
+      "Returns targeted repair candidates for small trace gaps, widths, vias, crossing spurs and displaced two-pin passives. " +
+      "Read candidates, geometryReview (overlapping trace ends without an open) and viaConflicts. Include geometryReview IDs only after checking intent. To apply in place pass the same path, applyRevision from revision and ids of the chosen candidates. " +
+      "Set allowPartial to true to automatically isolate failures and write the verified subset once. Inspect applied and deferred IDs. Refuses new findings or stale input and keeps a backup. Needs KiCad 10 and matching project settings.",
     inputSchema: {
       type: "object",
       properties: {
         path: PATH_PROP,
-        kind: { type: "string", enum: [...LOCAL_EXPORT_KINDS], description: "What to export." },
-        dir: { type: "string", description: "The folder to save into. Default: <project>/exports." },
-        overwrite: { type: "boolean", description: "Replace a file of the same name. Default false." },
+        allowPartial: { type: "boolean", default: false, description: "On apply, allow a verified subset of selected IDs if the batch fails. Defaults to all or nothing." },
+        applyRevision: { type: "string", pattern: "^[a-f0-9]{64}$", description: "The exact revision returned by the current preview." },
+        ids: { type: "array", items: { type: "string", pattern: "^[a-f0-9]{16}$" }, minItems: 1, maxItems: 64, uniqueItems: true, description: "Only the approved candidate IDs from this preview." },
       },
-      required: ["path", "kind"],
+      required: ["path"],
       additionalProperties: false,
     },
-    annotations: { title: "Export with KiCad here", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    annotations: { title: "Repair local PCB", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
+  CHECK_LOCAL_TOOL,
+  EXPORT_LOCAL_TOOL,
   {
     name: "restore_local",
     title: "Restore files a sync replaced",
@@ -211,11 +217,9 @@ const ALL_LOCAL_TOOLS: Tool[] = [
     },
     annotations: { title: "Restore files a sync replaced", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   },
+  ...BOARD_TOOLS,
 ];
 
-// The parts-assets route is not on the public API yet. The tool stays listed
-// and refuses before it writes; the library code is what it will call once the route exists.
-export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
 /**
  * The old names a local tool answers to (2026-11-29): `upload_kicad_project`
  * became `upload_project` when it took boards from Altium, Eagle and EasyEDA.
@@ -223,10 +227,30 @@ export const LOCAL_TOOLS = ALL_LOCAL_TOOLS;
  * working; this routes the old one to the same tool.
  */
 export const LOCAL_TOOL_ALIASES: Readonly<Record<string, string>> = { upload_kicad_project: "upload_project" };
-export const LOCAL_TOOL_NAMES = new Set([...LOCAL_TOOLS.map((t) => t.name), ...Object.keys(LOCAL_TOOL_ALIASES)]);
+// Keep cached calls from sending a local path to the remote server.
+export const LOCAL_TOOL_NAMES = new Set([...LOCAL_TOOLS.map((t) => t.name), ...Object.keys(LOCAL_TOOL_ALIASES), "install_parts"]);
 
-/** `workspaces` is the server's one registry (it holds each folder's lock); a caller without one gets its own. */
-export type LocalContext = { config: Config; auth: Auth; workspaces?: Workspaces; home?: string; cwd?: string };
+/**
+ * `workspaces` is the server's one registry (it holds each folder's lock); a caller without one gets its own.
+ * `remote`, `spend`, `meta`, `worldRows` and `progress` are the server's link to HeyPCB, its session's spend,
+ * the call's own `_meta`, the search rows it passed on and the call's progress notifications, for the board
+ * tools (board-tools.ts).
+ */
+export type LocalContext = {
+  config: Config;
+  auth: Auth;
+  workspaces?: Workspaces;
+  home?: string;
+  cwd?: string;
+  remote?: Remote | null;
+  spend?: Spend | null;
+  meta?: Record<string, unknown>;
+  worldRows?: WorldRows | null;
+  progress?: (p: Progress) => void;
+  pollMs?: number;
+  cloneDeadlineMs?: number;
+  progressMs?: number;
+};
 
 function registry(ctx: LocalContext): Workspaces {
   ctx.workspaces ??= new Workspaces(path.join(ctx.auth.store.dir, "workspaces.json"), ctx.config.apiBase);
@@ -274,9 +298,9 @@ async function postImport(ctx: LocalContext, file: { name: string; type: string;
   // One key for every attempt of THIS upload. Sent again only when the
   // first try certainly changed nothing — a connection that never opened,
   // or a 502/503 saying `written: false`. A timeout (504, 524, or no
-  // answer) may have imported it: the server stores only definite answers,
-  // so a resend could make a second project. That is the agent's call,
-  // after list_projects.
+  // answer) may have imported it. A resend could make a second project.
+  const inspect = "Do not repeat this upload. Check list_projects for the new copy." +
+    (file.type === "application/zip" ? " For a KiCad project, compare the same path with its project id using upload_project and verify_only: true." : "");
   const key = randomUUID();
   let res: Response | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -297,7 +321,7 @@ async function postImport(ctx: LocalContext, file: { name: string; type: string;
         continue;
       }
       const r = networkRefusal(err, "the upload");
-      throw new RefusalError(neverSent(err) ? r : { ...r, retryable: false, fix: "It may have arrived: call list_projects and look for it before uploading again." });
+      throw new RefusalError(neverSent(err) ? r : { ...r, retryable: false, fix: inspect });
     }
     if (attempt === 0 && (res.status === 502 || res.status === 503)) {
       const said = (await res.clone().json().catch(() => null)) as { written?: unknown } | null;
@@ -309,10 +333,13 @@ async function postImport(ctx: LocalContext, file: { name: string; type: string;
     break;
   }
   if (!res) throw new RefusalError(refusal("upload_failed", "The upload could not be sent.", "Call the tool again in a minute."));
-  if (!res.ok) throw new RefusalError(await responseRefusal(res, "the upload"));
+  if (!res.ok) {
+    const r = await responseRefusal(res, "the upload");
+    throw new RefusalError(res.status >= 500 && r.written !== false ? { ...r, retryable: false, fix: inspect } : r);
+  }
   const body = (await res.json().catch(() => null)) as { project?: { id?: unknown; name?: unknown; revision?: unknown } } | null;
   const id = typeof body?.project?.id === "string" ? body.project.id : "";
-  if (!id) throw new RefusalError(refusal("upload_unconfirmed", "HeyPCB answered the upload without a project id.", "Call list_projects to see whether it arrived before uploading again."));
+  if (!id) throw new RefusalError(refusal("upload_unconfirmed", "HeyPCB answered the upload without a project id.", inspect));
   return {
     id,
     name: typeof body?.project?.name === "string" ? body.project.name : name,
@@ -661,14 +688,62 @@ const SHEETS_NEXT =
   "Call get_design_summary with the project id to see the parts and nets HeyPCB read from the sheets, then get_board: the board is new, with no layout from Altium, and a part with no footprint is not on it yet.";
 const PREVIEW_NOTE = "Preview only: nothing was uploaded and no project was created. A later upload collects the files again.";
 
+/** First sync into an explicitly selected project. Never replace a revision. */
+async function uploadToProject(ctx: LocalContext, id: string, col: Collection, verifyOnly: boolean, signal?: AbortSignal): Promise<CallToolResult> {
+  const api = new FileApi(ctx);
+  const webUrl = projectUrl(ctx.config, id);
+  const before = await api.inspect(id, signal);
+  let listing = before;
+  let adopted: boolean | null = null;
+  if (!before && !verifyOnly) {
+    // A concurrent edit after the GET is protected by the runner's null-base check.
+    const result = await api.put(id, null, col.files, [], signal).catch((err) => {
+      if (!(err instanceof RefusalError) || err.refusal.code !== "write_outcome_unknown") throw err;
+      throw new RefusalError({ ...err.refusal, webUrl, fix: "Check upload_project with the same path and project and verify_only: true. Do not resend the files." });
+    });
+    if (result.conflict) {
+      return refusalResult(refusal("sync_conflict", "The destination changed before first sync.", "Check the current revision before choosing a destination.", { project: id, revision: result.revision, webUrl }));
+    }
+    listing = result.listing;
+    adopted = result.adopted ?? null;
+  }
+  const differences = fileDifferences(listing, col.files);
+  if (!listing || differences) {
+    const attempted = !before && !verifyOnly;
+    return refusalResult(refusal("project_mismatch",
+      attempted ? "The upload returned a different manifest." : "The project does not match the selected files. No files were sent.",
+      "Check the project and revision. For an upload in progress, check again with verify_only: true. Do not overwrite it.",
+      { project: id, webUrl, revision: listing?.revision ?? null, written: attempted ? null : false,
+        verified: false, differences, localFiles: col.files.length, remoteFiles: listing?.files.length ?? 0 }));
+  }
+  return okResult({
+    project: { id, revision: listing.revision }, webUrl, format: "kicad",
+    status: before ? "already_present" : "uploaded", verified: true, adopted,
+    fileCount: col.files.length, bytes: col.totalBytes, skipped: col.skipped, missing: col.missing,
+    note: adopted === false
+      ? "Files saved and verified, but HeyPCB could not read them into the design. Inspect the project before editing. Do not resend."
+      : "All selected file paths and hashes match. This verifies file transfer only. Board processing, preview and publication are separate.",
+  });
+}
+
 export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
   return guarded(async () => {
     if (args.dry_run !== undefined && typeof args.dry_run !== "boolean") {
       return refusalResult(refusal("bad_dry_run", "`dry_run` must be a boolean.", "Pass dry_run: true to preview, or false (or omit it) to upload."));
     }
     const dryRun = args.dry_run === true;
+    const id = typeof args.project === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(args.project) ? args.project : null;
+    if (args.project !== undefined && !id) return refusalResult(refusal("bad_project", "Invalid destination project id.", "Pass a HeyPCB project id or omit project to create a new copy."));
+    if (id && args.name !== undefined) return refusalResult(refusal("bad_name", "An existing project keeps its name.", "Pass project without name."));
+    if ((args.verify_only !== undefined && typeof args.verify_only !== "boolean") || (args.verify_only && (!id || dryRun))) {
+      return refusalResult(refusal("bad_verify_only", "Verification needs a destination and reads its online manifest.", "Pass project and verify_only: true without dry_run."));
+    }
     if (!dryRun) await ctx.auth.bearer(); // signed in? (before any work)
     let { design: target, notes } = await locateForUpload(String(args.path ?? ""), ctx.home);
+    if (id && target.format !== "kicad" && target.format !== "kicad_zip") {
+      return refusalResult(refusal("bad_format", "Only KiCad projects can sync to an existing project.", "Use a KiCad folder, project file or ZIP."));
+    }
+    const next = ["If the user wants to upload these files, call upload_project again with the same arguments and dry_run: false. It transfers files directly, without upload_part or base64 in chat."];
     // An Altium project with no board here may be its sheets.
     let col: Awaited<ReturnType<typeof collectBoard>> | null = null;
     if (target.format !== "kicad" && target.format !== "kicad_zip" && target.format !== "altium_schematic") {
@@ -688,6 +763,7 @@ export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, 
           preview: { root: p.root, stem: p.stem, files: p.files, fileCount: p.files.length, bytes: p.bytes },
           ...(said.length ? { notes: said } : {}),
           note: PREVIEW_NOTE,
+          next,
         });
       }
       const sent = await importSheets(ctx, sheets, args.name, signal);
@@ -717,10 +793,15 @@ export function uploadProject(ctx: LocalContext, args: Record<string, unknown>, 
         skipped: c.skipped,
         missing: c.missing,
         ...(notes.length ? { notes } : {}),
+        next,
         note: archive
           ? "Preview only: the archive was inspected in memory; nothing was extracted or uploaded and no project was created. A later upload reads and validates it again."
           : PREVIEW_NOTE,
       });
+    }
+    if (id && (target.format === "kicad" || target.format === "kicad_zip")) {
+      const selected = target.format === "kicad_zip" ? (await collectKicadArchive(target.file, ctx.home)).collection : await collectProject(target.root, target.stem);
+      return uploadToProject(ctx, id, selected, args.verify_only === true, signal);
     }
     if (target.format === "kicad_zip") {
       const archive = await collectKicadArchive(target.file, ctx.home);
@@ -939,72 +1020,18 @@ export function saveExport(ctx: LocalContext, args: Record<string, unknown>, sig
   });
 }
 
-export function installPartsTool(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
-  return Promise.resolve(refusalResult(refusal("parts_assets_unsupported", "The current HeyPCB API does not serve installable part assets. Nothing was installed.", "Keep the project's existing libraries; use downloaded KiCad project files until part assets are supported.", { written: false, retryable: false })));
+function boardContext(ctx: LocalContext): BoardToolContext {
+  return { ...ctx, protectedDirs: [ctx.auth.store.dir], workspaces: registry(ctx) };
 }
 
-/** The board and root schematic of the project a path names. */
-async function projectFiles(input: unknown, home?: string): Promise<{ root: string; stem: string; board: string | null; schematic: string | null }> {
-  const { root, stem } = await locateProject(String(input ?? ""), home);
-  const has = (p: string) =>
-    fsp.stat(p).then(
-      (s) => s.isFile(),
-      () => false
-    );
-  const board = path.join(root, `${stem}.kicad_pcb`);
-  const schematic = path.join(root, `${stem}.kicad_sch`);
-  return { root, stem, board: (await has(board)) ? board : null, schematic: (await has(schematic)) ? schematic : null };
-}
-
+/** check_local (kicad-local.ts): DRC, ERC or both, kept and compared. */
 export function checkLocal(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
-  return guarded(async () => {
-    const kind = args.kind;
-    if (kind !== "drc" && kind !== "erc") return refusalResult(refusal("bad_kind", "`kind` must be drc or erc.", "Call check_local again with kind drc (the board) or erc (the schematic)."));
-    const p = await projectFiles(args.path, ctx.home);
-    const file = kind === "drc" ? p.board : p.schematic;
-    if (!file) {
-      return refusalResult(refusal("nothing_to_check", kind === "drc" ? "This project has no board (.kicad_pcb) to run DRC on." : "This project has no schematic (.kicad_sch) to run ERC on.", kind === "drc" ? "Run ERC (kind erc) instead, or make the board first." : "Run DRC (kind drc) instead."));
-    }
-    const report = await runCheck(kind, file, signal);
-    return okResult({ ...report, note: "KiCad's own check on the files here; run check_board on HeyPCB for the full verification." });
-  });
+  return callBoardTool(boardContext(ctx), "check_local", args, signal);
 }
 
-const LOCAL_EXPORT_NAME: Record<LocalExportKind, (stem: string) => string> = {
-  gerbers: (s) => `${s}-gerbers.zip`,
-  bom: (s) => `${s}-bom.csv`,
-  cpl: (s) => `${s}-cpl.csv`,
-  step: (s) => `${s}.step`,
-};
-
+/** export_local (kicad-local.ts): one output, or every order file (kind fab). */
 export function exportLocal(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
-  return guarded(async () => {
-    const kind = String(args.kind ?? "") as LocalExportKind;
-    if (!LOCAL_EXPORT_KINDS.includes(kind)) return refusalResult(refusal("bad_kind", `\`kind\` must be one of ${LOCAL_EXPORT_KINDS.join(", ")}.`, "Call export_local again with one of those kinds."));
-    const p = await projectFiles(args.path, ctx.home);
-    const dir = await resolveTargetDir(typeof args.dir === "string" && args.dir.trim() ? args.dir : path.join(p.root, "exports"), { home: ctx.home, cwd: ctx.cwd, protectedDirs: [ctx.auth.store.dir] });
-    const made = await runExport(kind, p, signal);
-    try {
-      const name = LOCAL_EXPORT_NAME[kind](p.stem);
-      let chunks: AsyncIterable<Uint8Array>;
-      if (kind === "gerbers") {
-        const entries = await Promise.all(made.files.map(async (f) => ({ path: f, data: await fsp.readFile(path.join(made.dir, f)) })));
-        const zip = buildZip(entries);
-        chunks = (async function* () {
-          yield zip;
-        })();
-      } else {
-        const data = await fsp.readFile(path.join(made.dir, made.files[0]));
-        chunks = (async function* () {
-          yield data;
-        })();
-      }
-      const saved = await writeAtomic(dir, name, chunks, args.overwrite === true);
-      return okResult({ ...saved, kind, kicad: made.kicad, ...(kind === "gerbers" ? { files: made.files } : {}) });
-    } finally {
-      await fsp.rm(made.dir, { recursive: true, force: true });
-    }
-  });
+  return callBoardTool(boardContext(ctx), "export_local", args, signal);
 }
 
 export function restoreLocal(ctx: LocalContext, args: Record<string, unknown>): Promise<CallToolResult> {
@@ -1079,7 +1106,11 @@ export async function callLocalTool(ctx: LocalContext, name: string, args: Recor
     case "save_export":
       return saveExport(ctx, a, signal);
     case "install_parts":
-      return installPartsTool(ctx, a, signal);
+      return refusalResult(refusal("parts_assets_unsupported", "Local part installation is unavailable. Nothing was installed.", "Refresh the tool list. Use save_export with kind kicad for a project copy.", { written: false, retryable: false }));
+    case "label_local":
+      return guarded(() => labelLocal({ home: ctx.home, cwd: ctx.cwd, protectedDirs: [ctx.auth.store.dir], workspaces: registry(ctx) }, a, signal));
+    case "repair_local":
+      return guarded(() => repairLocal({ home: ctx.home, cwd: ctx.cwd, protectedDirs: [ctx.auth.store.dir], workspaces: registry(ctx) }, a, signal));
     case "check_local":
       return checkLocal(ctx, a, signal);
     case "export_local":
@@ -1088,6 +1119,8 @@ export async function callLocalTool(ctx: LocalContext, name: string, args: Recor
       return restoreLocal(ctx, a);
     case "unbind_kicad_project":
       return unbindKicadProject(ctx, a);
+    default:
+      if (BOARD_TOOL_NAMES.has(name)) return callBoardTool(boardContext(ctx), name, a, signal);
   }
   throw new Error(`not a local tool: ${name}`);
 }

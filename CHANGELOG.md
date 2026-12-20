@@ -5,6 +5,129 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.1.16
+
+- `upload_project` now also fills an empty KiCad project in one call.
+  Pass its id as `project`. The client sends the ZIP and manifest directly,
+  checks the saved files and refuses to overwrite a different project.
+  Use `verify_only: true` with the id and path to check a previous upload.
+  An uncertain import no longer suggests retrying the write.
+
+- The local tools make a missing output folder when it lands inside the
+  folder the server runs in (an agent's working folder), as they already did
+  inside your home folder. Outside both, a folder must still exist. Keys
+  and this computer's HeyPCB sign-in stay refused.
+
+- The server's instructions lead with the local fast path (fetch, facts,
+  render, checks, text, fab files on this computer), then HeyPCB's remote
+  instructions.
+
+- `add_text_local` measures clearance by obstacle type, including via
+  holes on the printed side. On a fresh Circuit World checkout use
+  `packageDir` and the preview's `sourceSha256` to apply the reviewed
+  label to a new copy and get the checks, exports, render and report.
+
+- For a centered horizontal silk label made by `add_text_local`,
+  `export_local` with `kind: "fab"`, `baseline` and `labelReportDir` can
+  verify the saved edit, compare silkscreen strokes, audit both assembly
+  files and write a review alongside the exports.
+
+- `export_local` with `kind: "fab"` overlaps plotting, drilling and assembly
+  exports. Add `verify: true` for fresh DRC with parity and ERC, `baseline`
+  for a comparison against an untouched project, and `top` for a PNG.
+  Review the returned findings before sending files for fabrication.
+
+- Local BOM and placement exports now omit references explicitly marked Do
+  Not Populate on the PCB, including flags absent from the schematic.
+
+- `export_local`'s `BOM.csv` (`kind: "fab"` or `"bom"`) is one row per
+  distinct part, grouped by KiCad itself: Comment, Designator, Footprint,
+  Quantity, then the design's own part fields where its symbols have them
+  (Manufacturer, MPN, `LCSC Part #`, a supplier's number, Description),
+  found by their names whatever their case. On the 70 MB VME-WREN board that
+  is 121 rows where it was 1,504, the rows HeyPCB's own export makes of it.
+  A fiducial, a part marked Do Not Populate or excluded from the BOM and a
+  part with no copper pad (a screw) are left out. `CPL.csv` has a board
+  house's columns (Designator, Mid X, Mid Y, Layer, Rotation, Value,
+  Footprint) and places only the parts the BOM lists. A part on the bottom
+  gets JLCPCB's angle for it, seen from the bottom:
+  (180 − KiCad's angle) mod 360, as HeyPCB's own export writes it. The
+  Gerbers zip holds the plated and non-plated holes in separate drill
+  files. A board whose plot settings use the drill/place file origin gets
+  its drill files and CPL in that frame too: its drill file was in KiCad's
+  page frame, off its Gerbers. Each answer says what its file left out and
+  why (`leftOut`), and names the parts a design field such as
+  `Mounted: No` calls not fitted (`notFittedByField`), which stay in.
+
+- Added `label_local` to find space for one front silkscreen label with
+  KiCad 10 and pcbnew. Review the placement, then apply with staged readback
+  and a backup. The edit preserves existing copper and cached pours.
+
+- Added `repair_local` for offline KiCad PCB repair. Preview proposals
+  before applying selected edits with a backup and refilled DRC. Review
+  overlapping trace ends separately, inspect local via style evidence and
+  opt into verified partial repairs with `allowPartial`.
+- **Big existing boards, worked on here.** New local tools take a board
+  from Circuit World, or a KiCad folder, to order files on this computer,
+  on boards of any size (measured on the 70 MB, 12-layer VME-WREN board):
+  - `fetch_circuit_world_board` now defaults to the original catalogue ZIP
+    on disk with just id and dir. It stages the download and records the source
+    and hashes in `.heypcb/source.json`. Use `hosted: true` to keep the
+    project-copy workflow.
+  - `board_facts_local` reads the board and schematic from their files, with
+    no KiCad: layers, outline, parts, pads, vias, tracks, zones, nets, sheets.
+  - `render_local` saves a picture of the board from KiCad's 3D renderer and
+    shows it to your agent. A file already at `out` is kept unless
+    `overwrite` is true.
+  - `add_text_local` writes a silkscreen or fab text at a spot it checks is
+    clear (pads, silkscreen, courtyards, copper and mask artwork, dimensions,
+    targets, tables and pictures, the board edge; a drawing it cannot
+    measure is listed as `notJudged`), adding only that text's bytes to the
+    file, so the zone fills need no refill. Texts are measured as KiCad
+    prints them, their text variables (`${TITLE}`, the project's own)
+    expanded; a variable the board does not define is refused in the new
+    text (`unknown_text_variable`). It keeps a backup and refuses while
+    KiCad has the board open. It takes either side and the fab layers, at a
+    spot you name or one it picks, with no KiCad Python; `label_local` stays
+    the tool for a short front label that KiCad's pcbnew places and
+    verifies, and the two descriptions and the server's instructions say
+    which to use.
+- `check_local` takes `kind: "drc_erc"` (DRC and ERC at the same time),
+  `refillZones`, `schematicParity` (on when the project has a schematic; when
+  kicad-cli cannot read that schematic, the board is checked alone and the
+  answer says why) and `compare`. Every report is kept in `.heypcb/checks/`: the same files answer
+  at once, and `compare: true` lists the findings new and gone since the same
+  project's last report, so check before a change and after it. A check
+  during which a file changed is refused (`board_changed`) and not kept. It
+  sends progress while KiCad runs, and a kicad-cli stopped by its time limit
+  now answers `kicad_cli_timeout` instead of an error.
+- `check_local`'s DRC `compare` now says first what the change did at the
+  changed items, read from the board files before and after: `verdict` (one
+  line to quote), `change` (the items whose bytes differ, with their boxes),
+  `atChange` (the findings new and gone there, each with why) and
+  `elsewhere` (the rest, by rule, on items the change did not touch: KiCad
+  gives some rules, such as length findings, otherwise from run to run on
+  the same board). Each DRC keeps the items of its board beside its report
+  for this (about 2.6 MB for a 70 MB board). The existing fields keep their
+  meaning, with one change to their values: a silkscreen overlap the compare
+  counts at the change is no longer paired away as resampled. When the change
+  can move findings anywhere (another file the check reads, or a board-wide
+  setting, changed), they are exactly as before.
+- `export_local` takes `kind: "fab"` (the Gerbers zip, `BOM.csv` and
+  `CPL.csv` in one call; if KiCad fails on one, none is saved) and `name`
+  for a single output's file name. Its
+  default folder, the project's own `exports/`, is now made for a project
+  outside your home folder too (it was refused, `outside_home_missing`).
+- `check_local` and `export_local` no longer leave a `.kicad_prl` behind:
+  kicad-cli writes one into the project when it loads a board, and it is now
+  removed again, or put back as it was.
+
+- The tool list now omits `install_parts`, which always refused requests.
+  Older clients with a cached tool list still get a local refusal. Adding
+  parts to a board continues to sync project files.
+- The README distinguishes remote tools, API requests made by the client
+  and operations that stay on your computer.
+
 ## 0.1.15
 
 ### This package
@@ -169,11 +292,9 @@ code-quality pass, first published in this release):
 - **The board's firmware** (2026-11-19): `get_firmware`, `read_firmware_file`,
   `write_firmware_file`, `get_firmware_pins`, `build_firmware` and
   `simulate_firmware`. Your agent writes a board's firmware against its real
-  pin map, builds it on HeyPCB, and runs it on a simulated copy of the board
-  (RP2040, RP2350 and AVR boards on HeyPCB's server; STM32 and nRF52840 on
-  Renode; ESP32 and ESP32-C3 on QEMU), reading back the serial output, what
-  it typed to it, each pin's level changes and the LEDs. Builds and runs are
-  free, 60 an hour.
+  pin map, builds it on HeyPCB, and runs it on a simulated copy of the board,
+  reading back serial output, pin changes and LED activity. Builds and runs
+  are free within the account's limits.
 - **A case for the board** (2026-11-16): `get_product_design`,
   `get_case_constraints`, `set_part_height`, `set_product_brief`,
   `generate_enclosure`, `configure_product`, `try_product_script`,

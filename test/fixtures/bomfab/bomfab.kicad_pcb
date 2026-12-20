@@ -1,0 +1,1693 @@
+(kicad_pcb
+	(version 20260206)
+	(generator "pcbnew")
+	(generator_version "10.0")
+	(general
+		(thickness 1.6)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(9 "F.Adhes" user "F.Adhesive")
+		(11 "B.Adhes" user "B.Adhesive")
+		(13 "F.Paste" user)
+		(15 "B.Paste" user)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(17 "Dwgs.User" user "User.Drawings")
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+	)
+	(setup
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+		(tenting
+			(front yes)
+			(back yes)
+		)
+		(covering
+			(front no)
+			(back no)
+		)
+		(plugging
+			(front no)
+			(back no)
+		)
+		(capping no)
+		(filling no)
+		(pcbplotparams
+			(layerselection 0x00000000_00000000_55555555_5755f5ff)
+			(plot_on_all_layers_selection 0x00000000_00000000_00000000_00000000)
+			(disableapertmacros no)
+			(usegerberextensions no)
+			(usegerberattributes yes)
+			(usegerberadvancedattributes yes)
+			(creategerberjobfile yes)
+			(dashed_line_dash_ratio 12)
+			(dashed_line_gap_ratio 3)
+			(svgprecision 4)
+			(plotframeref no)
+			(mode 1)
+			(useauxorigin no)
+			(pdf_front_fp_property_popups yes)
+			(pdf_back_fp_property_popups yes)
+			(pdf_metadata yes)
+			(pdf_single_document no)
+			(dxfpolygonmode yes)
+			(dxfimperialunits yes)
+			(dxfusepcbnewfont yes)
+			(psnegative no)
+			(psa4output no)
+			(plot_black_and_white yes)
+			(sketchpadsonfab no)
+			(plotpadnumbers no)
+			(hidednponfab no)
+			(sketchdnponfab yes)
+			(crossoutdnponfab yes)
+			(subtractmaskfromsilk no)
+			(outputformat 1)
+			(mirror no)
+			(drillshape 1)
+			(scaleselection 1)
+			(outputdirectory "")
+		)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000046")
+		(at 110 100)
+		(property "Reference" "R1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000047")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000048")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000049")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000050")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000051")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "RC0603FR-0710KL"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000052")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25804"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000053")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000054")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000001")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000055")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000044")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000045")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000058")
+		(at 115 100)
+		(property "Reference" "R2"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000059")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000060")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000061")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000062")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000063")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "RC0603FR-0710KL"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000064")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25804"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000065")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000066")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000004")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd dnp)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000067")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000056")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000057")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000070")
+		(at 120 100)
+		(property "Reference" "R10"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000071")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000072")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000073")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000074")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000075")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "RC0603FR-0710KL"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000076")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25804"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000077")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000078")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000007")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000079")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000068")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000069")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000082")
+		(at 125 100)
+		(property "Reference" "R3"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000083")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000084")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000085")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000086")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000010")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000087")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000080")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000081")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000090")
+		(at 130 100)
+		(property "Reference" "R4"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000091")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000092")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000093")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000094")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000095")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "RC0603FR-0710KL"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000096")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25804"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000097")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000098")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000013")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd dnp)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000099")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000088")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000089")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000102")
+		(at 135 100)
+		(property "Reference" "R5"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000103")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000104")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000105")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000106")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Manufacturer" "Yageo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000107")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "MPN" "RC0603FR-0710KL"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000108")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "LCSC" "C25804"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000109")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" "Resistor"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000110")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000016")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd exclude_from_bom)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000111")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000100")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000101")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:R_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000114")
+		(at 140 100)
+		(property "Reference" "R6"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000115")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "10k"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000116")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000117")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000118")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000019")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000119")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000112")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000113")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:C_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000122")
+		(at 110 105 90)
+		(property "Reference" "C1"
+			(at 0 -1.5 90)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000123")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "100n"
+			(at 0 1.5 90)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000124")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000125")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000126")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000022")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000127")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000120")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000121")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:C_0603"
+		(layer "B.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000130")
+		(at 115 105 30)
+		(property "Reference" "C2"
+			(at 0 -1.5 30)
+			(layer "B.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000131")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Value" "100n"
+			(at 0 1.5 30)
+			(layer "B.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000132")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 30)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000133")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 30)
+			(layer "B.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000134")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+				(justify mirror)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000025")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "B.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000135")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000128")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "B.Cu" "B.Mask" "B.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000129")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:C_0603"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000138")
+		(at 120 105)
+		(property "Reference" "C3"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000139")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "4.7u, 10V \"X5R\""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000140")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000141")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000142")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000028")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000143")
+		)
+		(pad "1" smd roundrect
+			(at -0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000136")
+		)
+		(pad "2" smd roundrect
+			(at 0.825 0)
+			(size 0.8 0.95)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(roundrect_rratio 0.25)
+			(uuid "b0f0ab00-0000-4000-8000-000000000137")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:SOIC-8"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000152")
+		(at 130 106 -90)
+		(property "Reference" "U1"
+			(at 0 -1.5 -90)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000153")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "LM358"
+			(at 0 1.5 -90)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000154")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 -90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000155")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 -90)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000156")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000031")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr smd)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000157")
+		)
+		(pad "1" smd rect
+			(at -2.7 -1.905)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000144")
+		)
+		(pad "2" smd rect
+			(at -2.7 -0.635)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000145")
+		)
+		(pad "3" smd rect
+			(at -2.7 0.635)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000146")
+		)
+		(pad "4" smd rect
+			(at -2.7 1.905)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000147")
+		)
+		(pad "5" smd rect
+			(at 2.7 1.905)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000148")
+		)
+		(pad "6" smd rect
+			(at 2.7 0.635)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000149")
+		)
+		(pad "7" smd rect
+			(at 2.7 -0.635)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000150")
+		)
+		(pad "8" smd rect
+			(at 2.7 -1.905)
+			(size 1.5 0.6)
+			(layers "F.Cu" "F.Mask" "F.Paste")
+			(uuid "b0f0ab00-0000-4000-8000-000000000151")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:PinHeader_1x02"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000160")
+		(at 140 105)
+		(property "Reference" "J1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000161")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Conn_01x02"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000162")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000163")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000164")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-100000000002/b0f0ab00-0000-4000-8000-000000000041")
+		(sheetname "Conn")
+		(sheetfile "sub/conn.kicad_sch")
+		(attr through_hole)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000165")
+		)
+		(pad "1" thru_hole circle
+			(at 0 0)
+			(size 1.7 1.7)
+			(drill 1)
+			(layers "*.Cu" "*.Mask")
+			(remove_unused_layers no)
+			(uuid "b0f0ab00-0000-4000-8000-000000000158")
+		)
+		(pad "2" thru_hole circle
+			(at 0 2.54)
+			(size 1.7 1.7)
+			(drill 1)
+			(layers "*.Cu" "*.Mask")
+			(remove_unused_layers no)
+			(uuid "b0f0ab00-0000-4000-8000-000000000159")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:MountingHole_3.2mm"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000167")
+		(at 105 113)
+		(property "Reference" "H1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000168")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "MountingHole"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000169")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000170")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000171")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000037")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000172")
+		)
+		(pad "" np_thru_hole circle
+			(at 0 0)
+			(size 3.2 3.2)
+			(drill 3.2)
+			(layers "*.Cu" "*.Mask")
+			(uuid "b0f0ab00-0000-4000-8000-000000000166")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:Screw_M3"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000173")
+		(at 105 98)
+		(property "Reference" "SCREW1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000174")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "M3x6"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000175")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000176")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000177")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(path "/b0f0ab00-0000-4000-8000-000000000038")
+		(sheetname "Root")
+		(sheetfile "bomfab.kicad_sch")
+		(attr through_hole)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000178")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:TestPoint_Pad_1.5mm"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000180")
+		(at 125 113)
+		(property "Reference" "TP1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000181")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "TestPoint"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000182")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000183")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000184")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr smd board_only)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000185")
+		)
+		(pad "1" smd circle
+			(at 0 0)
+			(size 1.5 1.5)
+			(layers "F.Cu" "F.Mask")
+			(uuid "b0f0ab00-0000-4000-8000-000000000179")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:Fiducial_1mm_Mask2mm"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000187")
+		(at 145 113)
+		(property "Reference" "FID1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000188")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Fiducial"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000189")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000190")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000191")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr smd board_only exclude_from_bom)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000192")
+		)
+		(pad "" smd circle
+			(at 0 0)
+			(size 1 1)
+			(property pad_prop_fiducial_glob)
+			(layers "F.Cu" "F.Mask")
+			(uuid "b0f0ab00-0000-4000-8000-000000000186")
+		)
+		(embedded_fonts no)
+	)
+	(footprint "bomfab:Logo_8mm"
+		(layer "F.Cu")
+		(uuid "b0f0ab00-0000-4000-8000-000000000193")
+		(at 135 113)
+		(property "Reference" "LOGO1"
+			(at 0 -1.5 0)
+			(layer "F.SilkS")
+			(uuid "b0f0ab00-0000-4000-8000-000000000194")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Value" "Logo"
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(uuid "b0f0ab00-0000-4000-8000-000000000195")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000196")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(property "Description" ""
+			(at 0 1.5 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "b0f0ab00-0000-4000-8000-000000000197")
+			(effects
+				(font
+					(size 1 1)
+					(thickness 0.15)
+				)
+			)
+		)
+		(attr board_only exclude_from_pos_files exclude_from_bom)
+		(fp_rect
+			(start -1.5 -0.8)
+			(end 1.5 0.8)
+			(stroke
+				(width 0.05)
+				(type solid)
+			)
+			(fill no)
+			(layer "F.CrtYd")
+			(uuid "b0f0ab00-0000-4000-8000-000000000198")
+		)
+		(embedded_fonts no)
+	)
+	(gr_rect
+		(start 100 95)
+		(end 150 117)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(fill no)
+		(layer "Edge.Cuts")
+		(uuid "b0f0ab00-0000-4000-8000-000000000199")
+	)
+	(embedded_fonts no)
+)
