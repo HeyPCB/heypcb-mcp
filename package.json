@@ -1,7 +1,8 @@
 {
   "name": "@heypcb/mcp",
-  "version": "0.1.16",
-  "description": "HeyPCB for AI agents: a local MCP server (stdio) that proxies to HeyPCB's remote MCP server and adds local upload (KiCad projects; Altium, Eagle and EasyEDA boards) and export-to-disk tools.",
+  "version": "0.2.0",
+  "author": "tinker33",
+  "description": "HeyPCB for AI agents: design and verify native KiCad projects with local checks, synced HeyPCB engineering tools, project import and fabrication exports.",
   "license": "MIT",
   "repository": {
     "type": "git",

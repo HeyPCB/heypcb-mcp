@@ -91,8 +91,39 @@ export const WORLD_TOOLS: Tool[] = [
   },
 ];
 
+/** A board's checkpoint and Circuit World's publish, as push_project calls them (2026-12-20). */
+export const PUBLISH_TOOLS: Tool[] = [
+  {
+    name: "save_checkpoint",
+    description: "Saves the whole board under a label, so restore_board can bring it back.",
+    inputSchema: { type: "object", properties: { project: { type: "string" }, label: { type: "string" } }, required: ["project"] },
+    annotations: { readOnlyHint: false, destructiveHint: true },
+  },
+  {
+    name: "publish_board",
+    description: "Publishes the board to Circuit World, or updates it with a new version and its notes.",
+    inputSchema: { type: "object", properties: { project: { type: "string" }, notes: { type: "string" }, title: { type: "string" }, license: { type: "string" }, tags: { type: "array", items: { type: "string" } } }, required: ["project"] },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+  },
+  {
+    name: "get_publication",
+    description: "Reads whether the board is on Circuit World, with its newest version.",
+    inputSchema: { type: "object", properties: { project: { type: "string" } }, required: ["project"] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "get_publish_result",
+    description: "Collects a publish that was still running.",
+    inputSchema: { type: "object", properties: { handle: { type: "string" } }, required: ["handle"] },
+    annotations: { readOnlyHint: true },
+  },
+];
+
 /** Everything the fake's MCP server lists. */
-export const FAKE_TOOLS: Tool[] = [...REMOTE_TOOLS, ...DESIGN_TOOLS, ...WORLD_TOOLS];
+export const FAKE_TOOLS: Tool[] = [...REMOTE_TOOLS, ...DESIGN_TOOLS, ...WORLD_TOOLS, ...PUBLISH_TOOLS];
+
+/** publish_board's answers: `running` answers of status running first (get_publish_result then finishes it), or `refusal` every time; `checkpointRefusal` for save_checkpoint. */
+export type PublishScript = { running?: number; refusal?: Record<string, unknown>; checkpointRefusal?: Record<string, unknown> };
 
 /**
  * The fake's Circuit World copy: `running` answers of status running first,
@@ -157,6 +188,14 @@ export type FakeOptions = {
   filesApi?: boolean;
   dropPutReply?: boolean;
   manifestAfterPutFault?: boolean;
+  /** The next N manifest reads of a project that has a revision fail (503), then they answer again. */
+  manifestFaults?: number;
+  /** Called once a sync has landed, before its reply. */
+  afterPut?: () => void;
+  /** After a PUT, answer this many manifest reads, then 503 the rest: put()'s own read-back lands, the pull after it fails. */
+  manifestReadsAfterPut?: number;
+  /** Answer the next `times` file PUTs (default 1) with a 409 of this code and nothing written: the idempotency layer's or a refusal's. */
+  put409?: { code: string; times?: number; omitWritten?: boolean; status?: number };
   duringDownload?: (rel: string) => Promise<void> | void;
   omitBilling?: boolean;
   /** Price per tool call (the ledger charges once per idempotency key). */
@@ -169,6 +208,8 @@ export type FakeOptions = {
   duringCall?: (tool: string) => Promise<void> | void;
   /** clone_circuit_world_board's answers. */
   clone?: CloneScript;
+  /** save_checkpoint's and publish_board's answers. */
+  publish?: PublishScript;
 };
 
 export type FakeProject = { revision: number; files: Map<string, Buffer>; stem: string };
@@ -187,6 +228,10 @@ export type Fake = {
   /** Each clone_circuit_world_board call's arguments, in order, and the `_meta` it came with. */
   clones: Array<Record<string, unknown>>;
   cloneMeta: Array<Record<string, unknown>>;
+  /** Each save_checkpoint, publish_board and get_publish_result call's arguments, in order. */
+  checkpoints: Array<Record<string, unknown>>;
+  publishes: Array<Record<string, unknown>>;
+  publishResults: Array<Record<string, unknown>>;
   opts: FakeOptions;
   projects: Map<string, FakeProject>;
   /** Idempotency key → amount charged. */
@@ -238,6 +283,12 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
   const imports: ImportUpload[] = [];
   const clones: Array<Record<string, unknown>> = [];
   const cloneMeta: Array<Record<string, unknown>> = [];
+  const checkpoints: Array<Record<string, unknown>> = [];
+  const publishes: Array<Record<string, unknown>> = [];
+  const publishResults: Array<Record<string, unknown>> = [];
+  let versions = 0;
+  let manifestReadsAfterPut = 0;
+  let latestVersion: Record<string, unknown> | null = null;
   const inflight = new Map<string, AbortController>();
   let tokenIdx = 0;
   let importIdx = 0;
@@ -280,6 +331,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
       const name = req.params.name;
       if (DESIGN_TOOLS.some((t) => t.name === name)) return designTool(name, args, (req.params._meta ?? {}) as Record<string, unknown>);
       if (name === "clone_circuit_world_board") return cloneTool(args, (req.params._meta ?? {}) as Record<string, unknown>);
+      if (PUBLISH_TOOLS.some((t) => t.name === name)) return publishTool(name, args);
       if (name === "search_circuit_world") {
         const boards = opts.clone?.rows ?? [];
         const found = { ok: true, query: String(args.query ?? ""), boards, total: boards.length, offset: 0, nextOffset: null, next: [] };
@@ -313,6 +365,39 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
       }
     });
     return s;
+  }
+
+  function publishTool(name: string, args: Record<string, unknown>) {
+    const answer = (body: Record<string, unknown>) =>
+      body.ok === false ? { isError: true, content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body } : { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body };
+    const script = opts.publish ?? {};
+    const finished = (call: Record<string, unknown>) => {
+      versions++;
+      latestVersion = { number: versions, rev: "A", publishedAt: new Date().toISOString(), notes: call.notes ?? null };
+      const worldUrl = "http://x/world/b/w0r1dboard01";
+      return { ok: true, project: call.project, first: versions === 1, worldId: "w0r1dboard01", webUrl: worldUrl, version: { number: versions, rev: "A", notes: call.notes ?? null, changes: "unchanged", changed: [] }, next: [`Published version ${versions} on Circuit World: ${worldUrl}.`] };
+    };
+    if (name === "save_checkpoint") {
+      checkpoints.push(args);
+      if (script.checkpointRefusal) return answer(script.checkpointRefusal);
+      const p = projects.get(String(args.project ?? ""));
+      if (!p) return answer({ ok: false, code: "not_found", error: "no such project", fix: "", retryable: false });
+      return answer({ ok: true, status: "finished", project: args.project, checkpoint: { id: `cp${checkpoints.length}`, label: args.label ?? null, revision: rev(p) } });
+    }
+    if (name === "get_publication") {
+      return answer({ ok: true, project: args.project, published: versions > 0, publication: versions > 0 ? { worldId: "w0r1dboard01", webUrl: "http://x/world/b/w0r1dboard01", versionCount: versions, latestVersion } : null });
+    }
+    if (name === "publish_board") {
+      publishes.push(args);
+      if (script.refusal) return answer(script.refusal);
+      if (publishes.length <= (script.running ?? 0)) {
+        const handle = `mcp.publish.00000000-0000-4000-8000-${String(publishes.length).padStart(12, "0")}`;
+        return answer({ ok: true, status: "running", project: args.project, handle, next: [`Call get_publish_result with {"handle": "${handle}"} in half a minute.`] });
+      }
+      return answer(finished(args));
+    }
+    publishResults.push(args);
+    return answer(finished(publishes[publishes.length - 1] ?? {}));
   }
 
   function cloneTool(args: Record<string, unknown>, meta: Record<string, unknown>) {
@@ -497,6 +582,11 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
         const p = projects.get(decodeURIComponent(fm[1]));
         if (!p) return json(res, 404, { ok: false, code: "not_found", error: "no such project", fix: "", retryable: false });
         if (req.method === "GET" && fm[2] === "manifest") {
+          if (opts.manifestReadsAfterPut !== undefined && p.revision > 1 && manifestReadsAfterPut++ >= opts.manifestReadsAfterPut) return json(res, 503, { ok: false, code: "runner_unavailable", error: "manifest unavailable", fix: "", retryable: true });
+          if (opts.manifestFaults && p.revision > 0) {
+            opts.manifestFaults--;
+            return json(res, 503, { ok: false, code: "runner_unavailable", error: "manifest unavailable", fix: "", retryable: true });
+          }
           if (opts.manifestAfterPutFault && p.revision > 1) return json(res, 503, { ok: false, code: "runner_unavailable", error: "manifest unavailable", fix: "", retryable: true });
           return json(res, 200, p.revision === 0 ? { ok: true, revision: null, files: [] } : listing(p));
         }
@@ -516,6 +606,10 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           if (typeof raw !== "string" || !upload || typeof upload === "string" || form.get("mode") !== "replace") return json(res,422,{ok:false,code:"bad_upload",error:"missing zip/manifest/mode",fix:"",written:false});
           const b = JSON.parse(raw) as { baseRevision:string; board:{path:string;sha256:string;source:string}|null; files:Array<{path:string;sha256:string}> };
           recorded.sync = { baseRevision:b.baseRevision, files:b.files, delete:[] };
+          if (opts.put409 && (opts.put409.times ?? 1) > 0) {
+            opts.put409.times = (opts.put409.times ?? 1) - 1;
+            return json(res, opts.put409.status ?? 409, { ok: false, code: opts.put409.code, error: `answered ${opts.put409.code}`, fix: "", retryable: false, ...(opts.put409.omitWritten ? {} : { written: false }) });
+          }
           const syncKey = String(req.headers["idempotency-key"] ?? "");
           const signature = JSON.stringify(b);
           const prior = syncReplies.get(syncKey);
@@ -536,6 +630,7 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
           const answer = {ok:true,revision:rev(p),unchanged:false,changed:b.files.map((f) => f.path),removed:recorded.sync.delete,
             ...(p.revision === 1 ? {adopted: {ok: opts.firstSyncAdopted ?? true}} : {})};
           if (syncKey) syncReplies.set(syncKey,{signature,answer});
+          opts.afterPut?.();
           if (opts.dropPutReply) { res.socket?.destroy(); return; }
           return json(res,200,answer);
         }
@@ -562,6 +657,9 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
     imports,
     clones,
     cloneMeta,
+    checkpoints,
+    publishes,
+    publishResults,
     opts,
     projects,
     ledger,

@@ -18,6 +18,49 @@ measure it (`inspect_net`, `inspect_part`, `check_placement`) and go back
 through the board's history (`list_history`, `restore_board`, `redo`).
 Every tool is listed under [Tools](#tools).
 
+## Design with native KiCad and HeyPCB
+
+Install the [local server](#the-local-server-this-package) and choose the
+`design_with_kicad` prompt with a brief and optional project path. In Codex
+or any client without a prompt picker, ask directly.
+
+> Keep my motor controller in KiCad. Use Python for layout. Check that U1
+> is still fitted and pad 9 is on VM. Show me the board and review it with
+> HeyPCB before I order.
+
+Save the files in KiCad first. Your agent can call `review_kicad_project`
+before and after an edit with the same expectations.
+
+```json
+{
+  "path": "~/boards/motor",
+  "requiredParts": [
+    { "ref": "U1", "value": "DRV8316RRGFR", "pads": [{ "pad": "9", "net": "VM" }] }
+  ]
+}
+```
+
+Use the exact board net name, including a sheet prefix if present. You can
+also require an exact `footprint` library ID. An absent, duplicated, unfitted
+or BOM-excluded required part fails the review even when KiCad finds no
+open connections. Omit the list and `requirements.passed` is null.
+The tool compares the saved fields only. It cannot prove that a part is
+genuine, that every requirement was supplied or that the circuit will work.
+
+The review runs KiCad with zone refill, schematic parity and ERC, compares
+prior reports, and lists footprints without model references. It needs a
+board, a root schematic and kicad-cli with refill and parity support. It
+stores reports under `.heypcb/checks` and leaves the CAD files alone.
+`localPassed` covers local checks only. Inspect warnings and the render.
+
+`hosted.next` suggests separate calls. Nothing is uploaded or billed by
+the review. With your permission, `open_kicad_project` uploads and binds
+the project. Subsequent project calls sync files. The suggested stock
+check uses one board unless you pass a different `quantity`. Use HeyPCB for parts,
+placement, routing and sourcing, then run `check_board` with `verify` and
+`fab`. Hosted calls can cost money. Recheck locally after a sync and
+resolve any missing checks or fabrication blockers before ordering.
+
 ## Two ways to design
 
 | | You say | Your agent calls |
@@ -256,6 +299,7 @@ With approval, send the same message and project, the returned `baseRevision` an
 | `check_routing` | Grade routed copper against pairs, matched lengths and impedance the net classes state. |
 | `undo` | Undo the last change to a project. |
 | `list_history` | Every change the board can go back through, and what redo can put back. |
+| `get_changes` | What each recent edit changed and whose it was: an Inky chat, a person, KiCad or another agent. |
 | `restore_board` | Put the board back to any point in its history, in one guarded call. |
 | `redo` | Put back changes undo or restore_board took back. |
 | `save_checkpoint` | Save the whole board under a label, past the 50 changes the history keeps. |
@@ -404,11 +448,13 @@ same names, schemas, results, progress and cancellation. It also adds tools that
 |---|---|
 | `open_kicad_project` | Binds a KiCad project folder on this computer to one HeyPCB project, so every HeyPCB tool works on it and its edits land back in the folder ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
 | `unbind_kicad_project` | Stops syncing a folder `open_kicad_project` bound: removes `.heypcb/workspace.json` and nothing else. The KiCad files, backups and the HeyPCB project stay ([see below](#working-on-a-kicad-project-in-its-own-folder)). |
+| `push_project` | Pushes a KiCad project folder to HeyPCB in one call, like `git push`, and with `publish: true` puts it on Circuit World as a new version with your message as its notes ([see below](#pushing-a-project-and-publishing-it-to-circuit-world)). It sends nothing when HeyPCB's copy changed since the last sync. |
 | `upload_project` | [Uploads a new copy, fills an empty KiCad project, or verifies the files in an existing one](#upload-a-project-in-one-call). A KiCad project folder or existing project ZIP is collected (board, schematic hierarchy, `.kicad_pro`, `.kicad_dru`, library tables and project-local libraries, but not 3D models, backups or `.kicad_prl`). ZIPs are validated in memory and safely repacked, never extracted or sent unchanged. A board from Altium (`.PcbDoc`), Eagle (`.brd`) or EasyEDA (`.json`, `.epro`) is sent as it is, and HeyPCB converts it into a KiCad project ([see below](#uploading-a-board-from-altium-eagle-or-easyeda)). Altium schematic sheets with no board (a `.SchDoc`, or the `.PrjPcb` or folder of a project with no `.PcbDoc` here) come in as a schematic-only project, the schematic drawn over a new blank board ([see below](#uploading-altium-schematic-sheets-with-no-board)). At most 50 MB. Returns the project id and its web link. Pass `dry_run: true` to preview the files without signing in or uploading. |
 | `upload_kicad_project` | The former name of `upload_project`, kept so existing setups and allow-lists keep working: the same tool. |
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
 | `label_local` | Find room for one front silkscreen label. Apply a reviewed preview with a backup and staged KiCad readback. For text on the back or a fab layer, or at a spot you name, use `add_text_local`. |
 | `repair_local` | Preview targeted PCB fixes offline. Apply selected edits with a backup and refilled KiCad 10 DRC before and after. |
+| `review_kicad_project` | Check required parts and pad nets on the native board, run refilled DRC, schematic parity and ERC, and see which HeyPCB checks to run next. Free and local. |
 | `check_local` | KiCad's own DRC, ERC or both at once (`drc_erc`) on the project here, with `kicad-cli`: free, no network. Each report is kept in `.heypcb/checks/`, so the same files answer at once, and `compare: true` lists the findings new and gone since the last check ([see below](#change-an-existing-board-on-this-computer)). A fast pre-check; `check_board` stays the full verification. |
 | `export_local` | Gerbers (+ drill, plated and non-plated apart), BOM, pick-and-place or STEP from the project here, with `kicad-cli`, or every order file at once (`fab`: the Gerbers zip, `BOM.csv` and `CPL.csv`). The BOM has one row per distinct part, with the design's own part numbers; the CPL places those parts, in a board house's columns ([see below](#change-an-existing-board-on-this-computer)). `name` names a single output. |
 | `restore_local` | Puts back files a sync backed up before HeyPCB's changes replaced them. |
@@ -885,6 +931,40 @@ folder again binds it to a new HeyPCB project. Unbinding is not
 `rebind: true`, which uploads the folder as a new project and keeps syncing
 it to that one, and not `restore_local`, which puts files back from a backup
 and keeps the binding. It never deletes the project on HeyPCB.
+
+### Pushing a project and publishing it to Circuit World
+
+Ask your agent to push the project (`push_project` with its folder, and a
+`message` saying what changed). It works like `git push`:
+
+- **a folder not bound yet** goes up as a new HeyPCB project and is bound to
+  it, as `open_kicad_project` does;
+- **a bound folder** sends only the files changed since its last sync. First it
+  saves a checkpoint of HeyPCB's copy, labelled with your message, so
+  `restore_board` can undo the push;
+- **when HeyPCB's copy changed since the last sync** (an edit on heypcb.ai,
+  a chat turn) and nothing changed here, HeyPCB's changes come here and the
+  push is up to date. When files here changed too, nothing is sent and the
+  answer is `push_rejected`, naming both sides. Choose which copy wins with
+  `open_kicad_project` and `on_conflict` (`keep_local` or `take_heypcb`),
+  then push again;
+- **an empty project you name** (made with `create_project`) is filled from
+  the folder;
+- **a folder never bound to the project you name** replaces that project's
+  files only with `replace: true`, after you agree: HeyPCB then holds exactly
+  this folder's KiCad files. Its board is saved as a checkpoint first.
+
+With `publish: true` the push then publishes the board to Circuit World, or
+adds a new version to it, with your message as the version's notes. A first
+publish needs a `title` and a `license` you chose. If the publish is refused,
+the push still stands and the answer says why. A publish still running after
+about 45 seconds comes back as a handle, which `get_publish_result`
+collects. Your agent publishes only when you ask, and a run with no one to
+ask does not publish.
+
+`push_project` takes KiCad projects only. An Altium, Eagle or EasyEDA board
+goes up with `upload_project`, and `publish_board` publishes the project it
+makes.
 
 ### Uploading a board from Altium, Eagle or EasyEDA
 

@@ -642,3 +642,13 @@ test("checked fab does not publish any files if a required check fails to run", 
   assert.deepEqual(await fsp.readdir(dir), []);
   await fake!.set({});
 });
+
+test("native review does not combine inventory with a check of changed files", skip, async () => {
+  const home = tmpDir();
+  const root = await copyFixture("blinky2", home);
+  const file = path.join(root, "blinky.kicad_pcb");
+  await fake!.set({ drc: [CLEAN_DRC], erc: [CLEAN_ERC], appendDuring: { file, text: "\n" } });
+  const r = await call(home, "review_kicad_project", { path: root, requiredParts: [{ ref: "R1" }] });
+  assert.equal(r.body.code, "project_changed");
+  assert.equal(r.body.localPassed, undefined);
+});

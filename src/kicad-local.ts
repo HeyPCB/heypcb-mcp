@@ -126,7 +126,7 @@ async function libraryFiles(root: string, table: "fp-lib-table" | "sym-lib-table
   return out;
 }
 
-async function inputsOf(kind: "drc" | "erc", p: { root: string; stem: string }, parity: boolean, known: Record<string, string> = {}): Promise<Record<string, string>> {
+export async function inputsOf(kind: "drc" | "erc", p: { root: string; stem: string }, parity: boolean, known: Record<string, string> = {}): Promise<Record<string, string>> {
   const rels = new Set<string>([`${p.stem}.kicad_pro`]);
   if (kind === "drc") {
     rels.add(`${p.stem}.kicad_pcb`);

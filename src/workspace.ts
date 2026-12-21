@@ -35,7 +35,7 @@ import path from "node:path";
 import type { Auth } from "./auth.ts";
 import type { Config } from "./config.ts";
 import { anySignal, networkRefusal, responseRefusal } from "./http.ts";
-import { collectProject, MAX_PROJECT_BYTES } from "./kicad-files.ts";
+import { collectProject, MAX_PROJECT_BYTES, type Collection } from "./kicad-files.ts";
 import { refusal, RefusalError, type Refusal } from "./refusal.ts";
 import { pathInside, writeInside } from "./safe-path.ts";
 import { buildZip } from "./zip.ts";
@@ -60,7 +60,30 @@ export type WorkspaceState = {
   /** Files with a `<file>.heypcb-new` beside them, waiting to be resolved. */
   conflicts: string[];
   boundAt: string;
-  pendingSync?: { key: string; signature: string };
+  pendingSync?: {
+    key: string;
+    signature: string;
+    /** What that send carried: its base and the snapshot's [path, sha256], so a later send can read it back. */
+    base?: string | null;
+    sent?: Array<[string, string]>;
+    del?: string[];
+  };
+  /**
+   * Whether HeyPCB read the last synced files into its design, as that sync said (false: saved, not read). null: the
+   * sync's reply was lost and read back, so nobody can say; a publish waits for a sync that does.
+   */
+  adopted?: boolean | null;
+  /**
+   * A full pull is owed: a push landed and no pull has completed since (the revision already moved past its files),
+   * or a pull failed at the revision the folder has.
+   */
+  pullOwed?: boolean;
+  /**
+   * The publish push_project last asked for, recorded before it asks: the folder's revision then and the notes (null:
+   * none). A retried call whose publish reply was lost is read back only at that very revision (nothing changed
+   * since, here or on HeyPCB, through any pull).
+   */
+  publishing?: { revision: string; notes: string | null };
 };
 
 export type ApiContext = { config: Config; auth: Auth };
@@ -124,7 +147,13 @@ export class Workspace {
     if (s?.version !== 1 || typeof s.projectId !== "string" || !s.projectId || typeof s.apiBase !== "string" || typeof s.stem !== "string" || !safeRel(s.stem) || s.stem.includes("/") || !s.files || typeof s.files !== "object" || Array.isArray(s.files)
       || Object.entries(s.files).some(([rel, f]) => !safeRel(rel) || !f || typeof f.local !== "string" || typeof f.remote !== "string")
       || (s.conflicts !== undefined && (!Array.isArray(s.conflicts) || s.conflicts.some((rel) => typeof rel !== "string" || !safeRel(rel))))
-      || (s.pendingSync !== undefined && (!s.pendingSync || typeof s.pendingSync.key !== "string" || typeof s.pendingSync.signature !== "string"))) {
+      || (s.pendingSync !== undefined && (!s.pendingSync || typeof s.pendingSync.key !== "string" || typeof s.pendingSync.signature !== "string"
+        || (s.pendingSync.base !== undefined && s.pendingSync.base !== null && typeof s.pendingSync.base !== "string")
+        || (s.pendingSync.sent !== undefined && (!Array.isArray(s.pendingSync.sent) || s.pendingSync.sent.some((e: unknown) => !Array.isArray(e) || e.length !== 2 || typeof e[0] !== "string" || !safeRel(e[0]) || typeof e[1] !== "string")))
+        || (s.pendingSync.del !== undefined && (!Array.isArray(s.pendingSync.del) || s.pendingSync.del.some((d: unknown) => typeof d !== "string" || !safeRel(d))))))
+      || (s.adopted !== undefined && s.adopted !== null && typeof s.adopted !== "boolean")
+      || (s.pullOwed !== undefined && typeof s.pullOwed !== "boolean")
+      || (s.publishing !== undefined && (!s.publishing || typeof s.publishing !== "object" || typeof s.publishing.revision !== "string" || (s.publishing.notes !== null && typeof s.publishing.notes !== "string")))) {
       throw new RefusalError(
         refusal("workspace_unreadable", `${path.join(WORKSPACE_DIR, WORKSPACE_FILE)} in ${root} is not a HeyPCB workspace file this version reads.`, "Call open_kicad_project again with `rebind: true` to bind the folder afresh (it uploads the project as a new HeyPCB project).")
       );
@@ -260,18 +289,18 @@ export class FileApi {
   }
 
   /** Upload changed files and deletions against `baseRevision`. A 409 comes back as `conflict`, not thrown. */
-  async put(id: string, baseRevision: string | null, files: Array<{ path: string; data: Buffer; sha256: string }>, del: string[], signal?: AbortSignal, key: string = randomUUID()): Promise<{ conflict: false; listing: Listing; adopted?: boolean } | { conflict: true; revision: string | null }> {
+  async put(id: string, baseRevision: string | null, files: Array<{ path: string; data: Buffer; sha256: string }>, del: string[], signal?: AbortSignal, key: string = randomUUID()): Promise<{ conflict: false; listing: Listing; adopted?: boolean; recovered?: true } | { conflict: true; revision: string | null }> {
     const board = files.filter((f) => f.path.endsWith(".kicad_pcb") && !f.path.includes("/"));
-    if (board.length > 1) throw new RefusalError(refusal("no_single_board", "A sync needs at most one board file.", "Keep a single board in the project folder before syncing."));
+    if (board.length > 1) throw new RefusalError(refusal("no_single_board", "A sync needs at most one board file.", "Keep a single board in the project folder before syncing.", { written: false }));
     const form = new FormData();
     form.set("manifest", JSON.stringify({ baseRevision, board: board.length === 1 ? { path: board[0].path, sha256: board[0].sha256, source: "disk" } : null, files: files.map((f) => ({ path: f.path, sha256: f.sha256 })), kicadVersion: null }));
     form.set("mode", "replace");
     const zip = buildZip(files);
-    if (zip.length > MAX_PROJECT_BYTES) throw new RefusalError(refusal("project_too_large", "The project ZIP exceeds 50 MiB.", "Exclude unneeded files with .heypcbignore before uploading.", { zipBytes: zip.length }));
+    if (zip.length > MAX_PROJECT_BYTES) throw new RefusalError(refusal("project_too_large", "The project ZIP exceeds 50 MiB.", "Exclude unneeded files with .heypcbignore before uploading.", { written: false, zipBytes: zip.length }));
     form.set("file", new Blob([new Uint8Array(zip)], { type: "application/zip" }), "project.zip");
-    const recover = async (): Promise<{ conflict: false; listing: Listing }> => {
+    const recover = async (): Promise<{ conflict: false; listing: Listing; recovered: true }> => {
       const seen = await this.list(id, signal).catch(() => null);
-      if (seen && !fileDifferences(seen, files) && del.every((p) => !seen.files.some((f) => f.path === p))) return { conflict: false, listing: seen };
+      if (seen && !fileDifferences(seen, files) && del.every((p) => !seen.files.some((f) => f.path === p))) return { conflict: false, listing: seen, recovered: true };
       throw new RefusalError(refusal("write_outcome_unknown", "The sync reply was lost; the project may already have changed on HeyPCB.", "Do not upload again blindly. Read the project's manifest and resolve which copy to keep first.", { written: null, retryable: false, project: id, idempotencyKey: key }));
     };
     let res: Response;
@@ -282,8 +311,12 @@ export class FileApi {
       return recover();
     }
     if (res.status === 409) {
-      const b = (await res.json().catch(() => null)) as { revision?: unknown } | null;
-      const r = b as { revision?: unknown; serverRevision?: unknown };
+      const r = (await res.clone().json().catch(() => null)) as { code?: unknown; revision?: unknown; serverRevision?: unknown } | null;
+      const code = typeof r?.code === "string" ? r.code : null;
+      // The original PUT may still be running or have landed. Read its outcome before sending anything else.
+      if (code === "idempotency_in_flight" || code === "idempotency_outcome_unknown") return recover();
+      // Any other 409 but the stale base (a routing job running, …) is its own refusal, never "HeyPCB changed".
+      if (code && code !== "sync_conflict") throw new RefusalError(await responseRefusal(res, "the upload of your changes"));
       return { conflict: true, revision: typeof r?.serverRevision === "string" ? r.serverRevision : typeof r?.revision === "string" ? r.revision : null };
     }
     if (!res.ok) {
@@ -295,7 +328,11 @@ export class FileApi {
     // actual manifest, including any normalization, before recording a base.
     const body = await res.json().catch(() => null) as { revision?: unknown; adopted?: { ok?: unknown } } | null;
     const listing = await this.list(id, signal).catch(() => null);
-    if (!listing || typeof body?.revision !== "string" || listing.revision !== body.revision) return recover();
+    if (!listing || typeof body?.revision !== "string" || listing.revision !== body.revision) {
+      // The reply came and said whether HeyPCB read the files: that answer stands through the read-back.
+      const back = await recover();
+      return typeof body?.adopted?.ok === "boolean" ? { ...back, adopted: body.adopted.ok } : back;
+    }
     return { conflict: false, listing, ...(typeof body.adopted?.ok === "boolean" ? { adopted: body.adopted.ok } : {}) };
   }
 }
@@ -337,7 +374,7 @@ function backupName(revision: string | null): string {
   return (revision ?? "unsynced").replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 100) || "unsynced";
 }
 
-function conflictRefusal(ws: Workspace, what: string): Refusal {
+export function conflictRefusal(ws: Workspace, what: string): Refusal {
   return refusal(
     "workspace_conflict",
     what,
@@ -346,20 +383,164 @@ function conflictRefusal(ws: Workspace, what: string): Refusal {
   );
 }
 
-export type PushResult = { pushed: string[]; deleted: string[] };
+/**
+ * `adopted`: whether HeyPCB read the files into its design, when the sync said (false: saved, not read). `owed`: the
+ * pull this folder owed from an earlier push, made before this one.
+ */
+export type PushResult = { pushed: string[]; deleted: string[]; adopted?: boolean; owed?: PullResult };
 export type PullResult = { changed: string[]; deleted: string[]; conflicts: string[]; openInKicad: string[]; kept: string[]; backup: string | null };
 
-/** Send the files changed here. `force`: against HeyPCB's current revision, whatever changed there (keep_local). */
-export async function push(ws: Workspace, api: FileApi, opts: { force?: boolean; signal?: AbortSignal } = {}): Promise<PushResult> {
-  if (!opts.force && ws.state.conflicts.length) {
-    throw new RefusalError(conflictRefusal(ws, `HeyPCB changed ${ws.state.conflicts.join(", ")} while the copy here changed too, so syncing waits until one of them is chosen (HeyPCB's copy is beside each as ${NEW_SUFFIX}).`));
+/**
+ * The full pull a folder owes, made before anything is sent (pull() is full while pullOwed is set). Any failure is a
+ * refusal, `pull_failed`, naming the move that clears it, and the pull stays owed; nothing was sent.
+ */
+export async function owedPull(ws: Workspace, api: FileApi, signal?: AbortSignal): Promise<PullResult> {
+  try {
+    return await pull(ws, api, { signal });
+  } catch (err) {
+    if (signal?.aborted || (err instanceof RefusalError && err.refusal.code === "workspace_unbound")) throw err;
+    const cause = err instanceof RefusalError ? err.refusal : null;
+    throw new RefusalError(refusal(
+      "pull_failed",
+      `This folder owes a full pull of HeyPCB's copy (an earlier one failed partway), and it failed again (${cause ? cause.error : (err as Error)?.message ?? String(err)}), so nothing was sent: a push before it would drop HeyPCB's files.`,
+      cause?.fix || "Close the file in KiCad if it holds it open, then call the tool again; open_kicad_project with this path makes the pull on its own.",
+      {
+        written: false,
+        ...(cause ? { cause: cause.code, ...(typeof cause.retryable === "boolean" ? { retryable: cause.retryable } : {}) } : {}),
+        ...(cause?.local_files_changed ? { local_files_changed: cause.local_files_changed, deleted_here: cause.deleted_here ?? [] } : {}),
+      }
+    ));
   }
+}
+
+/** The files a failed pull already wrote (`local_files_changed`) and removed (`deleted_here`) here, from its refusal. */
+export function filesOf(r: Refusal | null | undefined): { changed: string[]; deleted: string[] } {
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  return { changed: strings(r?.local_files_changed), deleted: strings(r?.deleted_here) };
+}
+
+/** A refusal after an owed pull carries what that pull did here: it may have replaced, removed or backed up files. */
+export function withOwed(r: Refusal, owed: PullResult | null): Refusal {
+  if (!owed || (!owed.changed.length && !owed.deleted.length && !owed.backup)) return r;
+  return { ...r, local_files_changed: owed.changed, deleted_here: owed.deleted, ...(owed.backup ? { backup: owed.backup } : {}) };
+}
+
+/** Run `step`; a refusal it throws goes on carrying the owed pull's files. */
+export async function reportingOwed<T>(owed: PullResult | null, step: () => Promise<T>): Promise<T> {
+  try {
+    return await step();
+  } catch (err) {
+    if (owed && err instanceof RefusalError) throw new RefusalError(withOwed(err.refusal, owed));
+    throw err;
+  }
+}
+
+/** Two pulls of one call as one answer: the owed pull first, then the pull after the push. */
+export function mergePulls(a: PullResult | null | undefined, b: PullResult | null | undefined): PullResult | null {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const u = (x: string[], y: string[]) => [...new Set([...x, ...y])];
+  return { changed: u(a.changed, b.changed), deleted: u(a.deleted, b.deleted), conflicts: b.conflicts, openInKicad: u(a.openInKicad, b.openInKicad), kept: u(a.kept, b.kept), backup: b.backup ?? a.backup };
+}
+
+/** What a push would send: the tracked files whose bytes changed here since the last sync, and those deleted here. */
+export async function localChanges(ws: Workspace): Promise<{ col: Collection; put: Collection["files"]; del: string[] }> {
   const col = await collectProject(ws.root, ws.state.stem);
   const local = new Map(col.files.map((f) => [f.path, f]));
   const put = col.files.filter((f) => ws.state.files[f.path]?.local !== f.sha256);
   const del: string[] = [];
   for (const rel of Object.keys(ws.state.files)) if (!local.has(rel) && !(await exists(ws.abs(rel)))) del.push(rel);
-  if (!put.length && !del.length && !opts.force) return { pushed: [], deleted: [] };
+  return { col, put, del };
+}
+
+/** Send the files changed here. `force`: against HeyPCB's current revision, whatever changed there (keep_local). */
+/**
+ * Whether a sync's refusal is HeyPCB's final answer with nothing written, so its key is no longer pending. It says
+ * `written: false`; or it is a 4xx (route_job_running, a bad manifest, …), which the idempotency layer stores
+ * against the key for a day. Not write_outcome_unknown, a 5xx that may have landed, or a lost connection.
+ * `carried`: the key was already pending from a send that may have landed. Then a refusal from the layers in front
+ * of the idempotency store (sign-in, access, the rate limit, the store itself: 401, 403, 404, 429, any 5xx, or
+ * anything retryable) says nothing about that first send, even with `written: false`, and the key stays pending.
+ */
+export function refusedUnwritten(r: Refusal, carried = false): boolean {
+  const status = (r as { status?: unknown }).status;
+  // Its `written: false` is about itself (idempotency_unavailable, a rate limit), never about the first send.
+  if (carried && (r.retryable === true || status === 401 || status === 403 || status === 404 || status === 429 || (typeof status === "number" && status >= 500))) return false;
+  if (r.written === false) return true;
+  if (r.code === "write_outcome_unknown" || r.written === null || r.written === true) return false;
+  return typeof status === "number" && status >= 400 && status < 500;
+}
+
+export async function push(ws: Workspace, api: FileApi, opts: { force?: boolean; signal?: AbortSignal } = {}): Promise<PushResult> {
+  // The pull after an earlier push failed, so this folder still owes HeyPCB's copy of that push (a board the engine
+  // made, a normalised file). It comes first: a push now would send a snapshot without it and HeyPCB would drop it,
+  // and the files that pull half wrote would read as edits made here.
+  // A call with nothing to send leaves the folder as it is (a read goes straight to HeyPCB); the pull after a
+  // changing call, or the next sync, makes it. An earlier send whose reply was lost is read back first: the owed pull
+  // would otherwise compare HeyPCB's copy of that send with the records from before it.
+  let owed: PullResult | undefined;
+  let landed: string[] = [];
+  if (!opts.force && !ws.state.conflicts.length) {
+    const { put, del } = await localChanges(ws);
+    if (put.length || del.length) {
+      landed = await settlePending(ws, api, opts.signal);
+      if (ws.state.pullOwed) owed = await owedPull(ws, api, opts.signal);
+    }
+  }
+  const r = await reportingOwed(owed ?? null, () => pushNow(ws, api, opts, owed));
+  return landed.length ? { ...r, pushed: [...new Set([...landed, ...r.pushed])] } : r;
+}
+
+/** What a sync is: its base and its complete snapshot, so a retry of the same send is known by it. */
+function syncSignature(base: string | null, files: Array<{ path: string; sha256: string }>, del: string[]): string {
+  return sha256(Buffer.from(JSON.stringify({ base, files: files.map((f) => [f.path, f.sha256]), del })));
+}
+
+/**
+ * An earlier send whose reply was lost, read back before anything else is sent or pulled. The same send again (the
+ * folder unchanged since) is left to replay under its key. Otherwise: not landed (HeyPCB still at its base), the key
+ * goes; landed (HeyPCB holds exactly that snapshot at a new revision), it is this folder's own write, recorded as the
+ * base, with its adoption unknown and its pull owed; and HeyPCB moved but holds something else (that send normalised,
+ * or another change: nobody can tell), the user decides, and the key stays. Returns the paths that send changed.
+ */
+export async function settlePending(ws: Workspace, api: FileApi, signal?: AbortSignal): Promise<string[]> {
+  const old = ws.state.pendingSync;
+  if (!old?.sent || !old.del) return [];
+  const { col, del } = await localChanges(ws);
+  if (old.signature === syncSignature(ws.state.revision, col.files, del)) return [];
+  const seen = await api.list(ws.state.projectId, signal);
+  if (seen.revision === old.base) {
+    delete ws.state.pendingSync;
+    await ws.save();
+    return [];
+  }
+  const differs = fileDifferences(seen, old.sent.map(([p, sha]) => ({ path: p, sha256: sha })));
+  if (differs) {
+    const which = [...differs.changed.paths, ...differs.missingOnline.paths, ...differs.onlyOnline.paths];
+    throw new RefusalError(refusal(
+      "write_outcome_unknown",
+      `An earlier send from this folder lost its reply, and HeyPCB's copy (revision ${seen.revision}) now differs from what it sent (${which.slice(0, 8).join(", ")}): it may be that send, rewritten by HeyPCB, or another change, and nobody can tell which. Nothing was sent.`,
+      "Ask the user which copy wins, then call open_kicad_project with this path and on_conflict: \"keep_local\" sends the files here over HeyPCB's, \"take_heypcb\" brings HeyPCB's here (the files here are backed up).",
+      { written: false, revision: seen.revision }
+    ));
+  }
+  const changed = [...old.sent.filter(([p, sha]) => ws.state.files[p]?.local !== sha).map(([p]) => p), ...old.del];
+  for (const [p, sha] of old.sent) ws.state.files[p] = { local: sha, remote: sha };
+  for (const p of old.del) delete ws.state.files[p];
+  ws.state.revision = seen.revision;
+  ws.state.adopted = null; // that sync's answer was lost
+  ws.state.pullOwed = true; // and so was the pull after it
+  delete ws.state.pendingSync;
+  await ws.save();
+  return changed;
+}
+
+async function pushNow(ws: Workspace, api: FileApi, opts: { force?: boolean; signal?: AbortSignal }, owed: PullResult | undefined): Promise<PushResult> {
+  if (!opts.force && ws.state.conflicts.length) {
+    throw new RefusalError(conflictRefusal(ws, `HeyPCB changed ${ws.state.conflicts.join(", ")} while the copy here changed too, so syncing waits until one of them is chosen (HeyPCB's copy is beside each as ${NEW_SUFFIX}).`));
+  }
+  const { col, put, del } = await localChanges(ws);
+  if (!put.length && !del.length && !opts.force) return { pushed: [], deleted: [], ...(owed ? { owed } : {}) };
   const latest = opts.force ? await api.list(ws.state.projectId, opts.signal) : null;
   const base = latest ? latest.revision : ws.state.revision;
   // The current endpoint replaces a complete snapshot. In an explicit
@@ -376,11 +557,31 @@ export async function push(ws: Workspace, api: FileApi, opts: { force?: boolean;
     }
     sentFiles = [...merged.values()];
   }
-  const signature = sha256(Buffer.from(JSON.stringify({ base, files: sentFiles.map((f) => [f.path, f.sha256]), del })));
-  if (ws.state.pendingSync?.signature !== signature) ws.state.pendingSync = { key: randomUUID(), signature };
+  const signature = syncSignature(base, sentFiles, del);
+  const carried = ws.state.pendingSync?.signature === signature;
+  const pending = carried && ws.state.pendingSync
+    ? ws.state.pendingSync
+    : { key: randomUUID(), signature, base, sent: sentFiles.map((f): [string, string] => [f.path, f.sha256]), del };
+  ws.state.pendingSync = pending;
   await ws.save();
-  const r = await api.put(ws.state.projectId, base, sentFiles, del, opts.signal, ws.state.pendingSync.key);
+  let r: Awaited<ReturnType<FileApi["put"]>>;
+  try {
+    r = await api.put(ws.state.projectId, base, sentFiles, del, opts.signal, pending.key);
+  } catch (err) {
+    // A refusal that says nothing was written is final: the write is no longer pending, and a later push gets a new
+    // key (the idempotency layer would replay this refusal to the old one for a day). One that may have landed
+    // (write_outcome_unknown, a lost connection) keeps its key, so the next push replays it once.
+    if (err instanceof RefusalError && refusedUnwritten(err.refusal, carried)) {
+      delete ws.state.pendingSync;
+      await ws.save();
+    }
+    throw err;
+  }
   if (r.conflict) {
+    // sync_conflict is the server's final answer, and nothing was written: the write is no longer pending
+    // (push_project reads a pendingSync as a push that may have landed).
+    delete ws.state.pendingSync;
+    await ws.save();
     throw new RefusalError(conflictRefusal(ws, `HeyPCB's copy of this project changed (revision ${r.revision ?? "?"}) since this folder last synced (${ws.state.revision ?? "?"}), and files here changed too: ${[...put.map((f) => f.path), ...del].join(", ")}. Nothing was overwritten.`));
   }
   delete ws.state.pendingSync;
@@ -388,8 +589,15 @@ export async function push(ws: Workspace, api: FileApi, opts: { force?: boolean;
   for (const f of put) ws.state.files[f.path] = { local: f.sha256, remote: remote.get(f.path) ?? f.sha256 };
   for (const rel of del) delete ws.state.files[rel];
   ws.state.revision = r.listing.revision;
+  // A reply read back says nothing about it: unknown (null), never an older answer, and never a pass.
+  if (typeof r.adopted === "boolean") ws.state.adopted = r.adopted;
+  else if (r.recovered) ws.state.adopted = null;
+  else delete ws.state.adopted;
+  // HeyPCB's copy of this write (a file the engine made or normalised) is owed here until a pull completes: a cancel,
+  // a failure or a crash before then leaves it owed, and the next send makes it first.
+  ws.state.pullOwed = true;
   await ws.save();
-  return { pushed: put.map((f) => f.path), deleted: del };
+  return { pushed: put.map((f) => f.path), deleted: del, ...(typeof r.adopted === "boolean" ? { adopted: r.adopted } : {}), ...(owed ? { owed } : {}) };
 }
 
 /**
@@ -399,11 +607,59 @@ export async function push(ws: Workspace, api: FileApi, opts: { force?: boolean;
  * forced push, which moves the revision past changes not yet pulled).
  * `takeHeypcb`: HeyPCB's copy wins over edits here too (they are backed up).
  */
-export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: string | null; full?: boolean; takeHeypcb?: boolean; signal?: AbortSignal } = {}): Promise<PullResult> {
+export async function pull(ws: Workspace, api: FileApi, opts: PullOptions = {}): Promise<PullResult> {
+  // A pull that fails partway (a file KiCad holds open, a lost download, a cancel) puts the records back as they were,
+  // except the files it did write or remove, which hold HeyPCB's bytes now; and a full pull is owed, which the next
+  // pull of any tool makes. Never a record half-changed (a conflict's remote without its entry), and never a file it
+  // wrote read as an edit made here.
+  const before = structuredClone(ws.state);
+  const progress: PullProgress = { applied: new Map(), resolved: new Set(), listed: null };
+  try {
+    return await pullOnce(ws, api, opts, progress);
+  } catch (err) {
+    // Still owed when it was (push() marks it when its write lands), and owed when it failed at the revision the
+    // folder already has: a later pull there would see nothing new and skip. At any other revision the next pull
+    // compares every file anyway.
+    const owed = before.pullOwed === true || (progress.listed !== null && progress.listed === before.revision);
+    ws.state = { ...before };
+    if (owed) ws.state.pullOwed = true;
+    for (const [rel, sha] of progress.applied) {
+      if (sha === null) delete ws.state.files[rel];
+      else ws.state.files[rel] = { local: sha, remote: sha };
+    }
+    // A file it replaced with HeyPCB's copy is no longer a conflict (take_heypcb, or a conflict whose edit here went).
+    if (progress.resolved.size) {
+      ws.state.conflicts = ws.state.conflicts.filter((c) => !progress.resolved.has(c));
+      for (const rel of progress.resolved) {
+        if (before.conflicts.includes(rel)) await fsp.rm(await pathInside(ws.root, rel + NEW_SUFFIX), { force: true }).catch(() => {});
+      }
+    }
+    await ws.save().catch(() => {});
+    if (opts.signal?.aborted) throw err;
+    const changed = [...progress.applied].filter(([, sha]) => sha !== null).map(([rel]) => rel);
+    const removed = [...progress.applied].filter(([, sha]) => sha === null).map(([rel]) => rel);
+    const said = err instanceof RefusalError
+      ? err.refusal
+      : refusal("pull_failed", `Bringing HeyPCB's copy here failed: ${(err as Error)?.message ?? String(err)}`, "Close the file in KiCad if it holds it open, then call the tool again.", { written: false });
+    throw new RefusalError(changed.length || removed.length ? { ...said, local_files_changed: changed, deleted_here: removed } : said);
+  }
+}
+
+/**
+ * What a pull did before it failed: `applied`, each file it wrote (its sha, now here and on HeyPCB) or removed (null);
+ * `resolved`, the files it replaced with HeyPCB's copy; `listed`, the revision HeyPCB listed (null before that).
+ */
+type PullProgress = { applied: Map<string, string | null>; resolved: Set<string>; listed: string | null };
+
+type PullOptions = { knownRevision?: string | null; full?: boolean; takeHeypcb?: boolean; signal?: AbortSignal };
+
+async function pullOnce(ws: Workspace, api: FileApi, opts: PullOptions, progress: PullProgress): Promise<PullResult> {
   const out: PullResult = { changed: [], deleted: [], conflicts: [], openInKicad: [], kept: [], backup: null };
-  const full = opts.full || opts.takeHeypcb;
+  const full = opts.full || opts.takeHeypcb || ws.state.pullOwed === true;
   if (!full && opts.knownRevision && opts.knownRevision === ws.state.revision) return out;
   const listing = await api.list(ws.state.projectId, opts.signal);
+  progress.listed = listing.revision;
+  const applied = progress.applied;
   if (!full && listing.revision === ws.state.revision) return out;
   // Validate every prospective target before any partial pull or deletion.
   for (const rel of new Set([...Object.keys(ws.state.files), ...ws.state.conflicts, ...listing.files.map((f) => f.path)])) await pathInside(ws.root, rel);
@@ -454,6 +710,7 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
   for (const step of staged) {
     if (step.kind === "synced") {
       ws.state.files[step.path] = { local: step.sha, remote: step.sha };
+      applied.set(step.path, step.sha);
       continue;
     }
     if (step.kind === "conflict") {
@@ -476,6 +733,8 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     await writeInside(ws.root, step.path, step.data);
     if (await openInKicad(step.abs)) out.openInKicad.push(step.path);
     ws.state.files[step.path] = { local: step.sha, remote: step.sha };
+    applied.set(step.path, step.sha);
+    progress.resolved.add(step.path);
     conflicts.delete(step.path);
     out.changed.push(step.path);
   }
@@ -493,12 +752,15 @@ export async function pull(ws: Workspace, api: FileApi, opts: { knownRevision?: 
     }
     await backup(rel, cur);
     await fsp.rm(await pathInside(ws.root, rel), { force: true });
+    applied.set(rel, null);
     out.deleted.push(rel);
   }
 
   if (opts.takeHeypcb) for (const rel of ws.state.conflicts) await fsp.rm(await pathInside(ws.root, rel + NEW_SUFFIX), { force: true });
   ws.state.conflicts = [...conflicts].sort();
   ws.state.revision = listing.revision;
+  delete ws.state.pullOwed;
+  if (opts.takeHeypcb) delete ws.state.pendingSync;
   await ws.save();
   return out;
 }

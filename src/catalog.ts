@@ -132,6 +132,8 @@ const NAMES: Array<[string, string]> = [
   // A part's real 3D model by its footprint's land, and a link to its STEP file, on no board (2026-12-13).
   ["find_part_model", "The real 3D model HeyPCB holds for a footprint, from its pads: ranked candidates with the transform that places each and its licence. Costs 1¢ a match."],
   ["get_part_model", "A short-lived download link to a model's STEP file, with its licence. Costs 5¢ a file, when its link serves it."],
+  // Who changed what while your agent worked (2026-12-19).
+  ["get_changes", "What each recent edit changed and whose it was: an Inky chat, a person, KiCad or another agent."],
   ["get_project", "Read the current board revision, history head, editing role and editor link."],
   ["compare_revisions", "Inspect changes between two revisions of a board."],
   ["list_threads", "Find a board’s Inky conversations and running turns."],

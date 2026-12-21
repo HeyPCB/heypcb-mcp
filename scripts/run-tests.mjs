@@ -19,5 +19,8 @@ if (!files.length) {
   console.error(`no compiled tests found in ${dir}`);
   process.exit(1);
 }
-const r = spawnSync(process.execPath, ["--test", ...files], { stdio: "inherit", cwd: root });
+// Each file can launch several KiCad subprocesses. A worker per core on
+// busy Macs can starve the event loop past the reply watchdog's deadline.
+const concurrency = process.platform === "darwin" ? ["--test-concurrency=3"] : [];
+const r = spawnSync(process.execPath, ["--test", ...concurrency, ...files], { stdio: "inherit", cwd: root });
 process.exit(r.status ?? 1);

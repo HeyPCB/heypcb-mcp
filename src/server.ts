@@ -19,6 +19,7 @@ import path from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ErrorCode, GetPromptRequestSchema, ListPromptsRequestSchema, ListToolsRequestSchema, McpError, type CallToolResult, type Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { KICAD_PROMPT, KICAD_WORKFLOW, kicadPrompt } from "./kicad-prompt.ts";
 import { Auth } from "./auth.ts";
 import { heypcbMeta, Spend } from "./billing.ts";
 import { OFFLINE_CATALOG } from "./catalog.ts";
@@ -30,7 +31,7 @@ import { agentHeader, Remote, type Progress } from "./remote.ts";
 import { callSerialTool, SerialPorts, SERIAL_TOOL_NAMES, SERIAL_TOOLS } from "./serial.ts";
 import { VERSION } from "./version.ts";
 import { WorldRows } from "./world-fetch.ts";
-import { FileApi, NEW_SUFFIX, pull, push, Workspace, WORKSPACE_DIR, Workspaces, type PullResult, type PushResult } from "./workspace.ts";
+import { FileApi, filesOf, mergePulls, NEW_SUFFIX, pull, push, Workspace, WORKSPACE_DIR, Workspaces, type PullResult, type PushResult } from "./workspace.ts";
 
 export const LOCAL_NOTE =
   "This is HeyPCB's local MCP server (@heypcb/mcp). For an existing board (a Circuit World board, or a KiCad project in a folder here) and a small change, the fast path stays on this computer, on boards of any size: " +
@@ -39,8 +40,10 @@ export const LOCAL_NOTE =
   "Sign-in is needed only for fetch_circuit_world_board and HeyPCB's remote tools; the rest is KiCad's kicad-cli here, free. " +
   "Which text tool: add_text_local, the fast path's, for text on any silkscreen or fab side (F/B.SilkS, F/B.Fab), placed exact, nearest or auto, as a byte-exact splice that needs no KiCad Python; " +
   "label_local for a short front label that KiCad 10's pcbnew places and verifies before it is written (preview it first, then apply with its applyRevision). " +
+  KICAD_WORKFLOW + " " +
   "For local PCB repairs use repair_local with just path first (no upload). To sync a KiCad project, call open_kicad_project with its folder first and use the `project` id it returns: " +
   "every HeyPCB tool then keeps that folder in sync (your edits go up before a call, HeyPCB's come back after it, with backups). " +
+  "To push a KiCad project here to HeyPCB, or to publish it to Circuit World as a new version with notes, call push_project with its folder: one call, like git push and a release, never the website. " +
   "For a one-off upload from this computer call upload_project with path. After a preview, omit dry_run to send. It handles ZIPs and manifests locally. Keep file bytes and base64 out of chat. " +
   "If create_project already made an empty KiCad project, pass its id as project to upload_project. To check an uncertain transfer pass path, project and verify_only: true. A preview timeout is no reason to resend. " +
   "It also adds save_export (HeyPCB's files to a folder here), " +
@@ -94,6 +97,12 @@ function report(ws: Workspace, pushed: PushResult | null, pulled: PullResult | n
   return r;
 }
 
+/** The files a pull that failed partway already wrote or removed here, as the local report names them. */
+function failedPullReport(r: Refusal): Pick<LocalReport, "local_files_changed" | "deleted_here"> {
+  const { changed, deleted } = filesOf(r);
+  return { ...(changed.length ? { local_files_changed: changed } : {}), ...(deleted.length ? { deleted_here: deleted } : {}) };
+}
+
 /** One sentence for the agent: what changed in the folder, and what the user must do in KiCad. */
 function localLine(r: LocalReport): string | null {
   const parts: string[] = [];
@@ -102,7 +111,7 @@ function localLine(r: LocalReport): string | null {
     parts.push(`HeyPCB updated ${changed.join(", ")} in ${r.root} (the old copies are in ${path.join(WORKSPACE_DIR, "backup")}).`);
     parts.push(r.open_in_kicad?.length ? `${r.open_in_kicad.join(", ")} ${r.open_in_kicad.length === 1 ? "is" : "are"} open in KiCad: tell the user to reload (File → Revert) before editing, or a save there will overwrite these changes.` : "Tell the user to reload them in KiCad if they are open.");
   }
-  if (r.sync_error) parts.push(`The folder was not synced after the call: ${r.sync_error.error} ${r.sync_error.fix}`);
+  if (r.sync_error) parts.push(`The folder is not fully synced: ${r.sync_error.error} ${r.sync_error.fix}`);
   return parts.length ? parts.join(" ") : null;
 }
 
@@ -171,13 +180,17 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     return { tools };
   });
 
-  // The remote server's prompts (design_board, review_board, find_part…), passed on 1:1.
+  // The native workflow is available even before login. Keep remote pagination intact.
   server.setRequestHandler(ListPromptsRequestSchema, async (req, extra) => {
-    if (!remote) return { prompts: [] };
-    return remote.listPrompts(req.params?.cursor, extra.signal);
+    const cursor = req.params?.cursor;
+    const page = remote ? await remote.listPrompts(cursor, extra.signal) : { prompts: [] };
+    const prompts = page.prompts.filter(p => p.name !== KICAD_PROMPT.name);
+    if (cursor === undefined) prompts.unshift(KICAD_PROMPT);
+    return { ...page, prompts };
   });
 
   server.setRequestHandler(GetPromptRequestSchema, async (req, extra) => {
+    if (req.params.name === KICAD_PROMPT.name) return kicadPrompt(req.params.arguments);
     if (!remote) {
       const r = opts.configRefusal;
       throw new McpError(ErrorCode.InternalError, r ? `${r.error} ${r.fix}` : "HeyPCB is not configured.");
@@ -227,26 +240,45 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
       const usageLog = path.join(ws.dir, "usage.log");
       const run = async (): Promise<CallToolResult> => {
         let pushed: PushResult;
+        // A read whose push could not make the pull the folder owes still reads HeyPCB's copy: the edits here wait.
+        let readSyncError: Refusal | null = null;
         // ws.closed: unbound, or bound to another project, since this call found it. It runs on HeyPCB only.
         const doPush = async (): Promise<PushResult> => (ws.closed ? { pushed: [], deleted: [] } : push(ws, api, { signal: extra.signal }));
         try {
           pushed = mutating ? await doPush() : await ws.lock.run(doPush);
         } catch (err) {
           if (!(err instanceof RefusalError)) throw err;
-          if (err.refusal.code !== "workspace_unbound") return refusalResult(err.refusal);
+          if (!mutating && err.refusal.code === "pull_failed") readSyncError = err.refusal;
+          else if (err.refusal.code !== "workspace_unbound") return refusalResult(err.refusal);
           pushed = { pushed: [], deleted: [] }; // unbound meanwhile: the call runs on HeyPCB only
         }
         const res = await forward();
         await spend.record(res, name, meta, ws.closed ? undefined : usageLog);
-        if (!mutating || res.isError || ws.closed) return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
+        // A pull the folder owed from an earlier push ran inside push(): the files it changed here are reported, with
+        // the reload line, on a read too.
+        const owed = pushed.owed ?? null;
+        if (!mutating || res.isError || ws.closed) {
+          if (readSyncError) {
+            const local: LocalReport = { root: ws.root, sync_error: readSyncError, ...failedPullReport(readSyncError) };
+            return withMeta(res, { local }, localLine(local));
+          }
+          if (owed && (owed.changed.length || owed.deleted.length)) {
+            const local = report(ws, pushed, owed);
+            return withMeta(res, { local }, localLine(local));
+          }
+          return pushed.pushed.length ? withMeta(res, { local: report(ws, pushed, null) }, null) : res;
+        }
         let pulled: PullResult | null = null;
-        const local = report(ws, pushed, null);
+        const local = report(ws, pushed, owed);
         try {
           pulled = await pull(ws, api, { knownRevision: typeof heypcbMeta(res._meta).revision === "string" ? (heypcbMeta(res._meta).revision as string) : null, signal: extra.signal });
-          Object.assign(local, report(ws, pushed, pulled));
+          Object.assign(local, report(ws, pushed, mergePulls(owed, pulled)));
         } catch (err) {
           if (!(err instanceof RefusalError)) throw err;
           local.sync_error = err.refusal;
+          const failed = failedPullReport(err.refusal);
+          if (failed.local_files_changed) local.local_files_changed = [...new Set([...(local.local_files_changed ?? []), ...failed.local_files_changed])];
+          if (failed.deleted_here) local.deleted_here = [...new Set([...(local.deleted_here ?? []), ...failed.deleted_here])];
         }
         if (pulled?.conflicts.length) {
           // HeyPCB's change landed beside the user's own save: the call did its work, but the folder needs a decision.

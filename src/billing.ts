@@ -12,7 +12,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { refusal, type Refusal } from "./refusal.ts";
 
 /** Account and design reads HeyPCB does not charge for: still usable once the cap is spent. */
-export const FREE_TOOLS = new Set(["whoami", "estimate", "list_projects", "get_board", "get_netlist", "get_design_summary", "get_schematic", "get_board_layout", "read_design", "wait_for_turn", "list_history", "get_guide"]);
+export const FREE_TOOLS = new Set(["whoami", "estimate", "list_projects", "get_board", "get_netlist", "get_design_summary", "get_schematic", "get_board_layout", "read_design", "wait_for_turn", "list_history", "get_changes", "get_guide"]);
 
 export type Billing = { charged: number; balance: number | null; unit: string | null };
 

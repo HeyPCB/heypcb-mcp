@@ -133,7 +133,7 @@ const yes = (node: Node, head: string) => value(find(node, head)) === "yes";
  * footprint is a fiducial as HeyPCB's own export reads one: its footprint
  * named one, a FID reference, or every pad a fiducial pad.
  */
-export function boardParts(board: Pick<BoardFile, "text" | "scan">): BoardParts {
+export function boardParts(board: Pick<BoardFile, "text" | "scan">, visit?: (part: BoardPart, fp: Node) => void): BoardParts {
   const parts: BoardPart[] = [];
   let auxOrigin = false;
   for (const top of board.scan.nodes) {
@@ -151,7 +151,7 @@ export function boardParts(board: Pick<BoardFile, "text" | "scan">): BoardParts 
     const pads = findAll(fp, "pad");
     const copperPads = pads.filter((p) => (p[2] === "smd" || p[2] === "thru_hole") && (find(p, "layers") ?? []).slice(1).some((l) => typeof l === "string" && /\.Cu$/.test(l))).length;
     const fiducialPads = pads.length > 0 && pads.every((p) => /^pad_prop_fiducial/.test(value(find(p, "property")) ?? ""));
-    parts.push({
+    const part = {
       ref,
       footprint,
       dnp: attr.includes("dnp") || yes(fp, "dnp"),
@@ -160,7 +160,9 @@ export function boardParts(board: Pick<BoardFile, "text" | "scan">): BoardParts 
       boardOnly: attr.includes("board_only") || yes(fp, "board_only"),
       fiducial: /fiducial/i.test(footprint) || /^FID\d*$/i.test(ref.trim()) || fiducialPads,
       copperPads,
-    });
+    };
+    parts.push(part);
+    visit?.(part, fp);
   }
   const byRef = new Map<string, BoardPart>();
   for (const p of parts) {

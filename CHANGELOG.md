@@ -5,6 +5,46 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.2.0
+
+Author: tinker33
+
+- Use the new `design_with_kicad` prompt to keep your agent working in
+  native KiCad with Python and bring in HeyPCB for engineering checks,
+  routing assistance and sourcing.
+- `review_kicad_project` checks required parts, footprints and pad nets
+  alongside KiCad DRC with refill, schematic parity and ERC. It reports
+  missing 3D model references and suggests the next HeyPCB calls.
+  The review runs locally without sign-in, upload or charges.
+
+- `push_project` pushes a KiCad project folder to HeyPCB in one call, like
+  `git push`. A folder not bound yet becomes a new project. A bound folder
+  sends what changed, after a checkpoint labelled with your `message`.
+  When HeyPCB's copy moved on since the last sync and files here changed
+  too, it sends nothing (`push_rejected`, naming both sides; choose with
+  `open_kicad_project`'s `on_conflict`). With nothing changed here,
+  HeyPCB's changes come here. An empty project is filled. A folder
+  replaces a project it was never bound to only with `replace: true`, and
+  then HeyPCB holds exactly its KiCad files.
+  With `publish: true` it then publishes the board to Circuit World, the
+  message as the new version's notes; one still running comes back as a
+  handle for `get_publish_result`. A retried push that already published
+  names that version instead of publishing it twice, and files HeyPCB
+  could not read into its design are not published. KiCad projects only:
+  an Altium, Eagle or EasyEDA board is refused by name
+  (`push_needs_kicad_folder`) and goes up with `upload_project`.
+- A sync answered 409 for anything but a stale base (a routing job running,
+  a write with this key still in flight) is no longer reported as "HeyPCB
+  changed": an in-flight write is read back, any other refusal keeps its
+  own words. A sync refused with nothing written no longer stays pending.
+- A bound folder recovers from a lost reply or a failed step without losing
+  work. A pull that fails partway (a file KiCad holds open) keeps what it
+  wrote and is made in full before the next send. A send whose reply was
+  lost is read back before another goes on top of it. `push_project`
+  holds a publish when it cannot tell whether HeyPCB read the files into
+  its design, and reads a retried publish back instead of making a second
+  version.
+
 ## 0.1.16
 
 - `upload_project` now also fills an empty KiCad project in one call.

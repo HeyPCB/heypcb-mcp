@@ -193,3 +193,39 @@ test("a board-only DNP flag removes that part from both assembly files without c
   }
   assert.equal(await fsp.readFile(board, "utf8"), text);
 });
+
+test("native review refuses invalid expectations before touching the project", async () => {
+  const home = tmpDir();
+  for (const requiredParts of [[], [{ ref: "U1" }, { ref: "U1" }], [{ ref: "U1", pin: 5 }]]) {
+    const res = await callLocalTool(ctx(home), "review_kicad_project", { path: home, requiredParts });
+    assert.equal(res.structuredContent?.code, "bad_arguments");
+  }
+});
+
+test("review on saved files keeps real DRC, ERC and requirement failures separate", needsKicad, async t => {
+  const home = tmpDir();
+  const root = await copyFixture("blinky2", home);
+  const file = path.join(root, "blinky.kicad_pcb");
+  const before = await fsp.readFile(file);
+  const args = { path: root, requiredParts: [{ ref: "R1", value: "1k", pads: [{ pad: "1", net: "VIN" }] }, { ref: "U1" }] };
+  const res = await callLocalTool(ctx(home), "review_kicad_project", args);
+  if (res.structuredContent?.code === "kicad_flag_unsupported") {
+    t.diagnostic("This KiCad lacks refill or parity support. Review correctly refused.");
+    return;
+  }
+  assert.equal(res.isError, undefined, JSON.stringify(res.structuredContent));
+  const body = res.structuredContent as {
+    localPassed: boolean; requirements: { issues: { ref: string }[] };
+    checks: { drc: { refilledZones: boolean; schematicParity: { ran: boolean }; counts: { unconnected: number } }; erc: { reportId: string } };
+    hosted: { state: string; next: { tool: string }[] };
+  };
+  assert.equal(body.localPassed, false);
+  assert.deepEqual(body.requirements.issues, [{ ref: "U1", reason: "missing_part" }]);
+  assert.equal(body.checks.drc.refilledZones, true);
+  assert.equal(body.checks.drc.schematicParity.ran, true);
+  assert.equal(body.checks.drc.counts.unconnected, 1);
+  assert.match(body.checks.erc.reportId, /^erc-/);
+  assert.equal(body.hosted.state, "not_run");
+  assert.equal(body.hosted.next[0].tool, "open_kicad_project");
+  assert.deepEqual(await fsp.readFile(file), before);
+});

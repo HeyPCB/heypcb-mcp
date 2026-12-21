@@ -13,7 +13,7 @@ import { Auth } from "../src/auth.ts";
 import { CredentialStore } from "../src/credentials.ts";
 import { callLocalTool, LOCAL_TOOLS, uploadProject } from "../src/local-tools.ts";
 import { startFakeHeypcb, type Fake } from "./fake-heypcb.ts";
-import { configFor, copyFixture, FIXTURES, readZip, TEST_KEY, tmpDir } from "./helpers.ts";
+import { configFor, copyFixture, FIXTURES, readZip, sized, TEST_KEY, tmpDir } from "./helpers.ts";
 
 const closers: Array<() => Promise<void>> = [];
 after(async () => {
@@ -274,8 +274,7 @@ test("refusals send nothing: an empty or missing path, a schematic or other file
   } else t.diagnostic("symlinks need privileges on Windows");
 
   const big = path.join(home, "big");
-  await fsp.mkdir(big);
-  await fsp.writeFile(path.join(big, "huge.PcbDoc"), Buffer.alloc(51 * 1024 * 1024, 0x41));
+  await sized(big, "huge.PcbDoc", 51 * 1024 * 1024);
   assert.equal((await code({ path: path.join(big, "huge.PcbDoc") })).code, "project_too_large");
 
   assert.equal(fake.imports.length, 0);

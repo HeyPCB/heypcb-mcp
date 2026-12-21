@@ -19,7 +19,7 @@ import { saveExport, uploadProject } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { buildZip, ZipLimitError } from "../src/zip.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
-import { configFor, readZip, TEST_KEY, tmpDir } from "./helpers.ts";
+import { configFor, readZip, sized, TEST_KEY, tmpDir } from "./helpers.ts";
 
 const closers: Array<() => Promise<void>> = [];
 after(async () => {
@@ -186,7 +186,7 @@ test("a sheet path that climbs out of the project folder is refused", async () =
 
 test("more than 50 MB is refused, naming the largest files", async () => {
   const root = await makeProject();
-  await write(root, "libs/my.kicad_sym", Buffer.alloc(51 * 1024 * 1024, 0x41));
+  await sized(root, "libs/my.kicad_sym", 51 * 1024 * 1024);
   await assert.rejects(collectProject(root, "board"), (e: unknown) => {
     assert.ok(e instanceof RefusalError);
     assert.equal(e.refusal.code, "project_too_large");
@@ -618,7 +618,7 @@ for (const scenario of ["ambiguous", "unsafe", "too_large"] as const) {
     const root = await makeProject();
     if (scenario === "ambiguous") await write(root, "other.kicad_pro", "{}");
     if (scenario === "unsafe") await write(root, "board.kicad_sch", sch(["../../outside.kicad_sch"]));
-    if (scenario === "too_large") await write(root, "libs/my.kicad_sym", Buffer.alloc(51 * 1024 * 1024, 0x41));
+    if (scenario === "too_large") await sized(root, "libs/my.kicad_sym", 51 * 1024 * 1024);
     const codes = { ambiguous: "several_projects", unsafe: "unsafe_path", too_large: "project_too_large" };
     const ctx = ctxFor("http://127.0.0.1:9/mcp");
     const bearer = t.mock.method(ctx.auth, "bearer", async () => { throw new Error("Preview must not authenticate"); });

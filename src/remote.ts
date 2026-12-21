@@ -9,7 +9,12 @@
  * HeyPCB's history can say "Sam, with Claude Code on Sams-MacBook-Pro". The
  * remote server keeps no session, and this link opens before the agent's own
  * `initialize`, so the name rides each request rather than our `clientInfo`.
+ *
+ * Every request also names this process (`WINDOW_HEADER`): an agent starts one
+ * for each of its windows, and two windows at work on one project are two
+ * writers there, each told of the other's edits and judged by what it read.
  */
+import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
@@ -44,6 +49,8 @@ const CONNECT_TIMEOUT_MS = 20_000;
 
 /** The agent driving this server, named to HeyPCB's remote MCP server. */
 export const AGENT_HEADER = "x-heypcb-agent";
+/** This process, by an id of its own that says nothing else about it. */
+export const WINDOW_HEADER = "x-heypcb-agent-session";
 /** HeyPCB's own bound on a name a sign-in or an app gives (`device_name`, a registered client's). */
 const AGENT_NAME_MAX = 80;
 
@@ -101,6 +108,7 @@ export class Remote {
   onToolsChanged: (() => void) | null = null;
   /** The agent's name as `AGENT_HEADER` sends it (`agentHeader`), read at each request; null until the agent has said. */
   agent: (() => string | null) | null = null;
+  private readonly window = randomUUID();
 
   constructor(config: Config, auth: Auth) {
     this.config = config;
@@ -170,12 +178,12 @@ export class Remote {
     return client;
   }
 
-  /** A request's init with the agent's name added, once the agent has given one. */
-  private withAgent(init: RequestInit | undefined): RequestInit | undefined {
-    const agent = this.agent?.() ?? null;
-    if (!agent) return init;
+  /** A request's init with this process named, and the agent once it has given its name. */
+  private withAgent(init: RequestInit | undefined): RequestInit {
     const headers = new Headers(init?.headers ?? {});
-    headers.set(AGENT_HEADER, agent);
+    headers.set(WINDOW_HEADER, this.window);
+    const agent = this.agent?.() ?? null;
+    if (agent) headers.set(AGENT_HEADER, agent);
     return { ...init, headers };
   }
 

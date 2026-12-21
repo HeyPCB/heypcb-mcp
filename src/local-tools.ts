@@ -4,6 +4,8 @@
  *
  * - `open_kicad_project`  bind a KiCad project folder to one HeyPCB project
  *   and keep the two in step (workspace.ts); the usual way in.
+ * - `push_project`         push a KiCad project folder, and publish it to
+ *   Circuit World, in one call (push-project.ts).
  * - `upload_project`       a one-off copy on HeyPCB of a KiCad project, or of
  *   an Altium, Eagle or EasyEDA board (board-files.ts), which HeyPCB converts,
  *   or of Altium schematic sheets with no board (board-files.ts, 2026-11-30).
@@ -38,8 +40,9 @@ import { collectKicadArchive } from "./kicad-archive.ts";
 import { collectProject, expandHome, locateProject, MAX_PROJECT_BYTES, tilde, type Collection } from "./kicad-files.ts";
 import { okResult, refusal, RefusalError, refusalResult, type Refusal } from "./refusal.ts";
 import { resolveTargetDir, safeFileName, writeAtomic } from "./safe-path.ts";
-import { FileApi, fileDifferences, ignoreInGit, keepLocal, listBackups, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
+import { FileApi, fileDifferences, ignoreInGit, keepLocal, listBackups, mergePulls, NEW_SUFFIX, pull, push, restore, Workspace, WORKSPACE_DIR, Workspaces } from "./workspace.ts";
 import { buildZip, ZipLimitError } from "./zip.ts";
+import { PUSH_PROJECT_TOOL, pushProject } from "./push-project.ts";
 
 export const EXPORT_KINDS = ["gerbers", "kicad", "bom", "cpl", "step"] as const;
 type ExportKind = (typeof EXPORT_KINDS)[number];
@@ -90,6 +93,7 @@ export const LOCAL_TOOLS: Tool[] = [
     },
     annotations: { title: "Open a KiCad project", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
+  PUSH_PROJECT_TOOL,
   {
     name: "unbind_kicad_project",
     title: "Stop syncing a KiCad folder",
@@ -115,7 +119,7 @@ export const LOCAL_TOOLS: Tool[] = [
     description:
       "Upload a board or project from this computer in one call. The local client handles the ZIP and file hashes. Never put file bytes in chat. " +
       "By default this creates a new HeyPCB copy. For an existing empty KiCad project supply project. With project and verify_only: true, just compare paths and hashes, even if board preview timed out. " +
-      "This does not bind a folder or publish a board. For ongoing sync use open_kicad_project. " +
+      "This does not bind a folder or publish a board. For ongoing sync use open_kicad_project; to push a KiCad folder's changes, or publish it to Circuit World, use push_project. " +
       "`path` is the project's folder, one of its files, or a KiCad project's ZIP (never unpacked; only the project's files go up); ~ is your home folder. " +
       "A KiCad project goes up zipped: the board, the root schematic and every sub-sheet it names, the .kicad_pro, .kicad_dru, sym-lib-table / fp-lib-table and the project-local libraries they name — " +
       "never 3D models, backups, .kicad_prl or what .heypcbignore names. " +
@@ -891,36 +895,7 @@ export function openKicadProject(ctx: LocalContext, args: Record<string, unknown
     }
 
     if (!ws) {
-      const imp = await importProject(ctx, root, stem, args.name, signal);
-      let listing;
-      try {
-        listing = await api.list(imp.id, signal);
-      } catch (err) {
-        if (err instanceof RefusalError && (err.refusal.status === 404 || err.refusal.status === 405)) {
-          throw new RefusalError(
-            refusal(
-              "workspace_unsupported",
-              `HeyPCB made the project ${imp.id} from this folder, but this HeyPCB server does not offer file sync yet, so the folder cannot be bound to it.`,
-              "Use the project id with HeyPCB's tools as an uploaded copy (save_export brings files back), or update with `npx -y @heypcb/mcp@latest` and try again later.",
-              { project: imp.id, webUrl: projectUrl(ctx.config, imp.id) }
-            )
-          );
-        }
-        throw err;
-      }
-      const remote = new Map(listing.files.map((f) => [f.path, f.sha256]));
-      const files: Workspace["state"]["files"] = {};
-      for (const f of imp.col.files) {
-        const r = remote.get(f.path);
-        if (r) files[f.path] = { local: f.sha256, remote: r };
-      }
-      ws = new Workspace(root, { version: 1, projectId: imp.id, apiBase: ctx.config.apiBase, stem, revision: listing.revision, files, conflicts: [], boundAt: new Date().toISOString() });
-      await ws.save({ create: true });
-      const gitignored = await ignoreInGit(root);
-      ws = await registry(ctx).adopt(ws);
-      const bound = ws;
-      // Whatever HeyPCB made on import (a board for a schematic-only project) comes down now.
-      const pulled = await bound.lock.run(() => pull(bound, api, { full: true, signal }));
+      const { ws: bound, imp, pulled, gitignored } = await bindNew(ctx, api, root, stem, args.name, signal);
       return okResult({
         project: { id: imp.id, name: imp.name, revision: bound.state.revision },
         webUrl: projectUrl(ctx.config, imp.id),
@@ -947,6 +922,8 @@ export function openKicadProject(ctx: LocalContext, args: Record<string, unknown
         pushed = await push(bound, api, { signal });
         pulled = await pull(bound, api, { signal });
       }
+      // A pull this folder owed from an earlier push was made first, inside push(): its files are reported too.
+      pulled = mergePulls(pushed.owed, pulled) ?? pulled;
       return okResult({
         project: { id: bound.state.projectId, revision: bound.state.revision },
         webUrl: projectUrl(ctx.config, bound.state.projectId),
@@ -962,6 +939,57 @@ export function openKicadProject(ctx: LocalContext, args: Record<string, unknown
       });
     });
   });
+}
+
+/**
+ * Bind a folder not bound yet to a NEW HeyPCB project: upload it, record what
+ * HeyPCB holds, and bring down whatever the import made (a board for a
+ * schematic-only project). open_kicad_project's first call and push_project's first push.
+ */
+async function bindNew(ctx: LocalContext, api: FileApi, root: string, stem: string, name: unknown, signal?: AbortSignal) {
+    const imp = await importProject(ctx, root, stem, name, signal);
+    let listing;
+    try {
+      listing = await api.list(imp.id, signal);
+    } catch (err) {
+      if (err instanceof RefusalError && (err.refusal.status === 404 || err.refusal.status === 405)) {
+        throw new RefusalError(
+          refusal(
+            "workspace_unsupported",
+            `HeyPCB made the project ${imp.id} from this folder, but this HeyPCB server does not offer file sync yet, so the folder cannot be bound to it.`,
+            "Use the project id with HeyPCB's tools as an uploaded copy (save_export brings files back), or update with `npx -y @heypcb/mcp@latest` and try again later.",
+            { project: imp.id, webUrl: projectUrl(ctx.config, imp.id) }
+          )
+        );
+      }
+      throw err;
+    }
+    const remote = new Map(listing.files.map((f) => [f.path, f.sha256]));
+    const files: Workspace["state"]["files"] = {};
+    for (const f of imp.col.files) {
+      const r = remote.get(f.path);
+      if (r) files[f.path] = { local: f.sha256, remote: r };
+    }
+    const fresh = new Workspace(root, { version: 1, projectId: imp.id, apiBase: ctx.config.apiBase, stem, revision: listing.revision, files, conflicts: [], boundAt: new Date().toISOString() });
+    await fresh.save({ create: true });
+    const gitignored = await ignoreInGit(root);
+    const bound = await registry(ctx).adopt(fresh);
+    // Whatever HeyPCB made on import (a board for a schematic-only project) comes down now.
+    const pulled = await bound.lock.run(() => pull(bound, api, { full: true, signal }));
+    return { ws: bound, imp, pulled, gitignored };
+}
+
+/** push_project (push-project.ts), with this server's workspace registry and first binding. */
+export function pushKicadProject(ctx: LocalContext, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult> {
+  return guarded(() =>
+    pushProject(ctx, args, {
+      workspaces: registry(ctx),
+      bindNew: async (root, stem, name, sig) => {
+        const b = await bindNew(ctx, new FileApi(ctx), root, stem, name, sig);
+        return { ws: b.ws, uploaded: b.imp.col.files.map((f) => f.path), pulled: b.pulled, gitignored: b.gitignored };
+      },
+    }, signal)
+  );
 }
 
 /** A project id, or the id inside a web link to it. */
@@ -1100,6 +1128,8 @@ export async function callLocalTool(ctx: LocalContext, name: string, args: Recor
   switch (name) {
     case "open_kicad_project":
       return openKicadProject(ctx, a, signal);
+    case "push_project":
+      return pushKicadProject(ctx, a, signal);
     case "upload_project":
     case "upload_kicad_project":
       return uploadProject(ctx, a, signal);

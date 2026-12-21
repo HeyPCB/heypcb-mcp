@@ -11,6 +11,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CredentialStore } from "../src/credentials.ts";
+import { KICAD_PROMPT } from "../src/kicad-prompt.ts";
 import { LOCAL_NOTE, startServer, type Running } from "../src/server.ts";
 import { agentHeader } from "../src/remote.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
@@ -94,6 +95,13 @@ test("names the agent that drives it on each request, as the agent named itself 
   const gemini = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) }, undefined, { name: "gemini-cli-mcp-client", version: "0.1.0" });
   await gemini.client.callTool({ name: "echo", arguments: { text: "hi" } });
   assert.deepEqual(posts(gemini.fake, "tools/call").map((r) => r.headers["x-heypcb-agent"]), ["gemini-cli-mcp-client"]);
+  // Each process names itself too, the same on every request from `initialize` on: two windows are two.
+  const windows = [claude, gemini].map((s) => new Set(["initialize", "tools/list", "tools/call"].flatMap((m) => posts(s.fake, m)).map((r) => r.headers["x-heypcb-agent-session"])));
+  for (const ids of windows) {
+    assert.equal(ids.size, 1);
+    assert.match(String([...ids][0]), /^[A-Za-z0-9_-]{8,64}$/);
+  }
+  assert.notDeepEqual(windows[0], windows[1]);
 });
 
 test("the agent's name goes as one bounded line, percent-encoded: its title, else its name, else nothing", () => {
@@ -362,7 +370,7 @@ test("lists the remote server's prompts 1:1 and gets one with its arguments, unt
   const { client, fake } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) });
   assert.ok(client.getServerCapabilities()?.prompts, "the local server offers prompts");
   const { prompts } = await client.listPrompts();
-  assert.deepEqual(prompts, FAKE_PROMPTS);
+  assert.deepEqual(prompts, [KICAD_PROMPT, ...FAKE_PROMPTS]);
   const got = await client.getPrompt({ name: "design_board", arguments: { brief: "a USB-C LED strip" } });
   assert.equal(got.description, "Design a board from a brief.");
   assert.deepEqual(got.messages, [{ role: "user", content: { type: "text", text: 'design_board: {"brief":"a USB-C LED strip"}' } }]);
@@ -382,15 +390,20 @@ test("passes the remote server's prompt error through as the same error", async 
   }
 });
 
-test("a remote server with no prompts: an empty list, and a get says there are none", async () => {
+test("a remote server with no prompts still has the native workflow locally", async () => {
   const { client } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]), noPrompts: true });
-  assert.deepEqual((await client.listPrompts()).prompts, []);
+  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT]);
   await assert.rejects(client.getPrompt({ name: "design_board", arguments: { brief: "x" } }), /offers no prompts/);
 });
 
-test("without credentials: no prompts listed, a get says how to sign in, and nothing is sent", async () => {
+test("the native workflow takes the brief offline and never sends it to the remote server", async () => {
   const { client, fake } = await setup({}, {});
-  assert.deepEqual((await client.listPrompts()).prompts, []);
+  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT]);
+  await assert.rejects(client.getPrompt({ name: KICAD_PROMPT.name, arguments: {} }), /brief is required/);
+  const got = await client.getPrompt({ name: KICAD_PROMPT.name, arguments: { brief: "private motor board", path: "/local/motor" } });
+  const content = got.messages[0].content;
+  assert.ok(content.type === "text");
+  for (const s of ["private motor board", "/local/motor", "pcbnew", "review_kicad_project", "open_kicad_project", "check_board", "check_stock"]) assert.ok(content.text.includes(s), s);
   await assert.rejects(client.getPrompt({ name: "design_board", arguments: { brief: "x" } }), (err: unknown) => {
     assert.ok(err instanceof McpError);
     assert.match(err.message, /npx @heypcb\/mcp login/);

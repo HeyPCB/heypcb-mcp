@@ -20,6 +20,7 @@ import type { Spend } from "./billing.ts";
 import type { Config } from "./config.ts";
 import { addTextLocal, TEXT_LAYERS } from "./board-edit.ts";
 import { labelPackage } from "./label-package.ts";
+import { REVIEW_PROJECT_TOOL, reviewProject } from "./review-project.ts";
 import { projectFacts } from "./board-facts.ts";
 import { CHECK_KINDS, checkLocal, EXPORT_LOCAL_KINDS, exportLocal, projectFiles, renderLocal, type Progress } from "./kicad-local.ts";
 import { okResult, refusal, RefusalError, refusalResult } from "./refusal.ts";
@@ -86,6 +87,7 @@ export const EXPORT_LOCAL_TOOL: Tool = {
 };
 
 export const BOARD_TOOLS: Tool[] = [
+  REVIEW_PROJECT_TOOL,
   {
     name: "fetch_circuit_world_board",
     title: "Fetch a Circuit World board into a folder",
@@ -211,6 +213,8 @@ export async function callBoardTool(ctx: BoardToolContext, name: string, args: R
     switch (name) {
       case "fetch_circuit_world_board":
         return await fetchCircuitWorldBoard(ctx, args, signal);
+      case "review_kicad_project":
+        return await reviewProject(ctx, args, signal);
       case "board_facts_local": {
         for (const k of Object.keys(args)) if (k !== "path") throw new RefusalError(refusal("bad_arguments", `\`${k}\` is not an argument of board_facts_local.`, "Call board_facts_local with just `path`."));
         const p = await projectFiles(args.path, ctx.home);

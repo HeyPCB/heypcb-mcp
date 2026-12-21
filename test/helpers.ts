@@ -1,4 +1,4 @@
-import { mkdtempSync, promises as fsp, realpathSync } from "node:fs";
+import { mkdtempSync, promises as fsp, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -6,8 +6,29 @@ import assert from "node:assert/strict";
 import { loadConfig, type Config } from "../src/config.ts";
 import { crc32 } from "../src/zip.ts";
 
+// Each worker owns a single root, including fixtures with custom prefixes.
+// Some non-test subprocesses import this module and need stdout for JSON.
+// Register cleanup lazily without starting the node:test harness in them.
+let tempRoot: string | undefined;
 export function tmpDir(prefix = "heypcb-mcp-"): string {
-  return realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  if (!tempRoot) {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "heypcb-tests-")));
+    process.once("exit", () => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+    tempRoot = root;
+  }
+  return mkdtempSync(path.join(tempRoot, prefix));
+}
+
+/** Size-limit tests only need a length. Extend a sparse file without writing the payload. */
+export async function sized(root: string, rel: string, bytes: number): Promise<void> {
+  const p = path.join(root, rel);
+  await fsp.mkdir(path.dirname(p), { recursive: true });
+  const fh = await fsp.open(p, "w");
+  try {
+    await fh.truncate(bytes);
+  } finally {
+    await fh.close();
+  }
 }
 
 export function configFor(mcpUrl: string, env: Record<string, string> = {}): Config {

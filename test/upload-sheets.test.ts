@@ -23,7 +23,7 @@ import { LOCAL_TOOLS, uploadProject } from "../src/local-tools.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { parentSheet, SchSheet, sheet } from "./altium-sheet.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
-import { configFor, readZip, TEST_KEY, tmpDir } from "./helpers.ts";
+import { configFor, readZip, sized, TEST_KEY, tmpDir } from "./helpers.ts";
 
 const closers: Array<() => Promise<void>> = [];
 after(async () => {
@@ -34,15 +34,6 @@ async function write(root: string, rel: string, data: string | Buffer) {
   const p = path.join(root, ...rel.split("/"));
   await fsp.mkdir(path.dirname(p), { recursive: true });
   await fsp.writeFile(p, data);
-}
-
-/** A file of `bytes` that takes no disk (a sparse file): only its size is ever read. */
-async function sized(root: string, rel: string, bytes: number) {
-  const p = path.join(root, ...rel.split("/"));
-  await fsp.mkdir(path.dirname(p), { recursive: true });
-  const fh = await fsp.open(p, "w");
-  await fh.truncate(bytes);
-  await fh.close();
 }
 
 /** `count` empty folders in `dir`, made a few hundred at a time. */

@@ -16,6 +16,7 @@ import { startServer } from "../src/server.ts";
 import { Auth, deviceLogin, logout } from "../src/auth.ts";
 import { RefusalError } from "../src/refusal.ts";
 import { FileApi, Workspace, Workspaces, pull, ignoreInGit, WORKSPACE_DIR } from "../src/workspace.ts";
+import { CLEAN_DRC, CLEAN_ERC, installFakeKicadCli } from "./fake-kicad-cli.ts";
 import { startFakeHeypcb, type FakeOptions } from "./fake-heypcb.ts";
 import { configFor, copyFixture, TEST_KEY, tmpDir } from "./helpers.ts";
 
@@ -931,4 +932,28 @@ test("a corrupt later download writes none of the files already fetched", async 
   assert.ok(downloads >= 2);
   assert.equal(await read(root, "blinky.kicad_pcb"), beforePcb);
   assert.equal(await read(root, "blinky.kicad_sch"), beforeSch);
+});
+
+test("native review reads a bound folder locally and hands off to the normal project sync", { skip: process.platform === "win32" }, async t => {
+  const cli = await installFakeKicadCli();
+  t.after(() => cli.restore());
+  await cli.set({ drc: [CLEAN_DRC], erc: [CLEAN_ERC] });
+  const { root, id, call, fake } = await bound();
+  const file = path.join(root, "blinky.kicad_pcb");
+  await fsp.appendFile(file, "\n");
+  const before = fake.requests.length;
+  const review = (ref: string) => call("review_kicad_project", { path: root, requiredParts: [{ ref }] });
+  const clean = sc(await review("R1"));
+  assert.equal(clean.localPassed, true, JSON.stringify(clean));
+  assert.equal(clean.hosted.state, "not_run");
+  assert.deepEqual(clean.hosted.next.find((c: { tool: string }) => c.tool === "check_stock"), { tool: "check_stock", args: { project: id, quantity: 1 } });
+  assert.deepEqual(clean.hosted.next.at(-1), { tool: "check_board", args: { project: id, kind: "fab" } });
+  const missing = sc(await review("U1"));
+  assert.equal(missing.checks.passed, true);
+  assert.equal(missing.localPassed, false);
+  assert.equal(missing.requirements.issues[0].reason, "missing_part");
+  assert.equal(fake.requests.length, before);
+  assert.equal((await call("read_board", { project: id })).isError, undefined);
+  assert.equal(puts(fake).length, 1);
+  assert.ok(puts(fake)[0].files.every(f => !f.path.includes(".heypcb")));
 });
