@@ -33,7 +33,15 @@ import { VERSION } from "./version.ts";
 import { WorldRows } from "./world-fetch.ts";
 import { FileApi, filesOf, mergePulls, NEW_SUFFIX, pull, push, Workspace, WORKSPACE_DIR, Workspaces, type PullResult, type PushResult } from "./workspace.ts";
 
+// Keep local and hosted workflow examples opt-in.
 export const LOCAL_NOTE =
+  "Choose your own PCB design method, including native KiCad, Python or any suitable tools. No HeyPCB call is required. " +
+  "Optional local checks include verify_design_contract, evaluate_routing_quality, compare_designs and simulate_tolerances. Preserve original requirements and report unchecked items. " +
+  "lookup_board_part can preview parts and 3D model queries locally. Hosted calls can sync linked projects or cost money. Get authorization for transfers, charges, delegation and publishing. " +
+  "The heypcb_workflows prompt includes optional examples and hosted guidance.";
+
+export const GUIDES = { name: "heypcb_workflows", description: "Optional local workflows, file sync and hosted service instructions." };
+export const WORKFLOW_GUIDE =
   "This is HeyPCB's local MCP server (@heypcb/mcp). For an existing board (a Circuit World board, or a KiCad project in a folder here) and a small change, the fast path stays on this computer, on boards of any size: " +
   "fetch_circuit_world_board (a Circuit World board into a new folder) → board_facts_local → render_local → check_local kind drc_erc (the before report) → add_text_local (silkscreen text at a checked clear spot) → check_local kind drc_erc with compare: true (what the change added or removed) → export_local kind fab (Gerbers, BOM.csv, CPL.csv). " +
   "For local work fetch with id and dir only, using the original ZIP. For a checked label copy preview add_text_local directly on the checkout. After review use add_text_local with the reviewed exact x/y, sourceSha256 and new packageDir. That completes the copy, edit, checks, export, report and hash review together. With an untouched original folder available, skip the separate render and both check calls. After editing, use export_local kind fab with baseline (original folder), verify true and top (PNG path) for fresh checks of both versions, differences, files and image in one call. For one centered horizontal silk label include labelReportDir to recheck the saved label, compare the actual Gerber strokes, audit both CSVs and write REPORT.md. Inspect labelEvidence and checks. " +
@@ -146,8 +154,7 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
     await Promise.race([first, new Promise((r) => setTimeout(r, opts.startupWaitMs ?? 4000))]);
   }
 
-  // The local server's own fast path leads: an agent reads it before the remote server's, whose tools mostly run on HeyPCB's engine.
-  const instructions = [LOCAL_NOTE, remote?.instructions].filter(Boolean).join("\n\n");
+  const instructions = LOCAL_NOTE;
   const server = new Server({ name: "heypcb", version: VERSION }, { capabilities: { tools: { listChanged: true }, prompts: {} }, instructions });
 
   let initialized = false;
@@ -184,12 +191,16 @@ export async function startServer(transport: Transport, opts: ServeOptions): Pro
   server.setRequestHandler(ListPromptsRequestSchema, async (req, extra) => {
     const cursor = req.params?.cursor;
     const page = remote ? await remote.listPrompts(cursor, extra.signal) : { prompts: [] };
-    const prompts = page.prompts.filter(p => p.name !== KICAD_PROMPT.name);
-    if (cursor === undefined) prompts.unshift(KICAD_PROMPT);
+    const prompts = page.prompts.filter(p => p.name !== KICAD_PROMPT.name && p.name !== GUIDES.name);
+    if (cursor === undefined) prompts.unshift(KICAD_PROMPT, GUIDES);
     return { ...page, prompts };
   });
 
   server.setRequestHandler(GetPromptRequestSchema, async (req, extra) => {
+    if (req.params.name === GUIDES.name) {
+      const text = [WORKFLOW_GUIDE, remote?.instructions].filter(Boolean).join("\n\n");
+      return { messages: [{ role: "user", content: { type: "text", text } }] };
+    }
     if (req.params.name === KICAD_PROMPT.name) return kicadPrompt(req.params.arguments);
     if (!remote) {
       const r = opts.configRefusal;

@@ -5,6 +5,16 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.4.0
+
+Author: tinker33
+
+- Choose any design method. Detailed local and hosted workflows are available through the optional `heypcb_workflows` prompt.
+- Check saved projects with `verify_design_contract`. Compare two to five candidates with `compare_designs`.
+- Measure per-net trace length, overlap, bends, widths and vias with `evaluate_routing_quality`.
+- Sweep one to three passive components with `simulate_tolerances` using local ngspice and explicit retry steps.
+- Preview the API query for a fitted reference with `lookup_board_part`. Sending the reviewed revision uses the existing HeyPCB parts or 3D model service. Charges may apply.
+
 ## 0.3.0
 
 Author: tinker33

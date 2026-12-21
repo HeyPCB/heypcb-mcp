@@ -12,13 +12,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { ErrorCode, McpError, ToolListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import { CredentialStore } from "../src/credentials.ts";
 import { KICAD_PROMPT } from "../src/kicad-prompt.ts";
-import { LOCAL_NOTE, startServer, type Running } from "../src/server.ts";
+import { GUIDES, LOCAL_NOTE, startServer, type Running } from "../src/server.ts";
 import { agentHeader } from "../src/remote.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
 import { SERIAL_TOOLS } from "../src/serial.ts";
 import { OFFLINE_CATALOG } from "../src/catalog.ts";
 import { FAKE_PROMPTS, FAKE_TOOLS, REFUSAL, startFakeHeypcb, type Fake, type FakeOptions } from "./fake-heypcb.ts";
-import { configFor, TEST_KEY, tmpDir, until } from "./helpers.ts";
+import { configFor, TEST_KEY, tmpDir, until, copyFixture } from "./helpers.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 after(async () => {
@@ -61,11 +61,12 @@ test("lists the remote tools 1:1 (names, schemas, descriptions) and adds the loc
     [...FAKE_TOOLS.map((t) => t.name), ...LOCAL_TOOLS.map((t) => t.name), ...SERIAL_TOOLS.map((t) => t.name)]
   );
   const instructions = client.getInstructions() ?? "";
-  assert.match(instructions, /Fake HeyPCB remote: use echo\./, "the remote server's instructions are passed on");
-  assert.match(instructions, /upload_project/);
-  // The local fast path leads, so an agent reads it before the remote server's engine tools.
-  assert.ok(instructions.startsWith(LOCAL_NOTE), "LOCAL_NOTE comes first");
-  assert.ok(instructions.indexOf("Fake HeyPCB remote") > LOCAL_NOTE.length - 1, "the remote's instructions follow it");
+  assert.equal(instructions, LOCAL_NOTE);
+  assert.match(instructions, /No HeyPCB call is required/);
+  assert.doesNotMatch(instructions, /→|Fake HeyPCB|route_nets_local|upload_project/);
+  const guide = await client.getPrompt({ name: GUIDES.name });
+  assert.match(JSON.stringify(guide.messages), /Fake HeyPCB remote: use echo/);
+  assert.match(JSON.stringify(guide.messages), /upload_project/);
 });
 
 test("forwards a call with the bearer and returns the result untouched", async () => {
@@ -370,7 +371,7 @@ test("lists the remote server's prompts 1:1 and gets one with its arguments, unt
   const { client, fake } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) });
   assert.ok(client.getServerCapabilities()?.prompts, "the local server offers prompts");
   const { prompts } = await client.listPrompts();
-  assert.deepEqual(prompts, [KICAD_PROMPT, ...FAKE_PROMPTS]);
+  assert.deepEqual(prompts, [KICAD_PROMPT, GUIDES, ...FAKE_PROMPTS]);
   const got = await client.getPrompt({ name: "design_board", arguments: { brief: "a USB-C LED strip" } });
   assert.equal(got.description, "Design a board from a brief.");
   assert.deepEqual(got.messages, [{ role: "user", content: { type: "text", text: 'design_board: {"brief":"a USB-C LED strip"}' } }]);
@@ -392,13 +393,13 @@ test("passes the remote server's prompt error through as the same error", async 
 
 test("a remote server with no prompts still has the native workflow locally", async () => {
   const { client } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]), noPrompts: true });
-  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT]);
+  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT, GUIDES]);
   await assert.rejects(client.getPrompt({ name: "design_board", arguments: { brief: "x" } }), /offers no prompts/);
 });
 
 test("the native workflow takes the brief offline and never sends it to the remote server", async () => {
   const { client, fake } = await setup({}, {});
-  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT]);
+  assert.deepEqual((await client.listPrompts()).prompts, [KICAD_PROMPT, GUIDES]);
   await assert.rejects(client.getPrompt({ name: KICAD_PROMPT.name, arguments: {} }), /brief is required/);
   const got = await client.getPrompt({ name: KICAD_PROMPT.name, arguments: { brief: "private motor board", path: "/local/motor" } });
   const content = got.messages[0].content;
@@ -410,4 +411,30 @@ test("the native workflow takes the brief offline and never sends it to the remo
     return true;
   });
   assert.equal(fake.requests.filter((r) => r.path === "/mcp").length, 0, "nothing was sent without a credential");
+});
+
+test("part lookup previews locally and relays only the approved API arguments and metadata", async () => {
+  const { client, fake } = await setup({ HEYPCB_API_KEY: TEST_KEY }, { acceptTokens: new Set([TEST_KEY]) });
+  const root = await copyFixture("blinky2", tmpDir());
+  const count = () => fake.rpc.filter(r => r.method === "tools/call").length;
+  for (const kind of ["part", "model"]) {
+    const args = { path: root, ref: "R1", kind };
+    const call = async (extra = {}, meta = {}) => (await client.callTool({
+      name: "lookup_board_part", arguments: { ...args, ...extra }, _meta: { heypcb: meta },
+    })).structuredContent as Record<string, unknown>;
+    const before = count();
+    const preview = await call();
+    assert.equal(preview.sent, false);
+    const send = { sendRevision: preview.revision };
+    assert.equal((await call({ ...send, ref: "R2" })).code, "lookup_changed");
+    assert.equal((await call(send, { maxCost: 0 })).code, "spend_cap_unsupported");
+    assert.equal(count(), before);
+    const result = await call(send, { idempotencyKey: "by-ref-" + kind });
+    assert.deepEqual(result.echoed, preview.args);
+    assert.equal(count(), before + 1);
+    const sent = fake.rpc.filter(r => r.method === "tools/call").at(-1)!.params!;
+    assert.equal(sent.name, kind === "part" ? "search_parts" : "find_part_model");
+    assert.ok(!JSON.stringify(sent).includes(root));
+    assert.match(JSON.stringify(result.meta), new RegExp("by-ref-" + kind));
+  }
 });

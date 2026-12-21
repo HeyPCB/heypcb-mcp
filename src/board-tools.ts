@@ -4,7 +4,8 @@
  * of one, to order files, with KiCad's own kicad-cli and no upload.
  *
  * - `fetch_circuit_world_board`  a published board's KiCad files into a new
- *   folder (world-fetch.ts); the one that needs a sign-in.
+ *   folder (world-fetch.ts).
+ * - `lookup_board_part` previews locally and sends a priced API query only with a matching revision.
  * - `board_facts_local`  what the board and schematic are, from the files alone (board-facts.ts).
  * - `render_local`       a picture of the board (kicad-local.ts).
  * - `add_text_local`     one silkscreen or fab text at a checked clear spot (board-edit.ts).
@@ -20,6 +21,10 @@ import type { Spend } from "./billing.ts";
 import type { Config } from "./config.ts";
 import { addTextLocal, TEXT_LAYERS } from "./board-edit.ts";
 import { labelPackage } from "./label-package.ts";
+import { COMPARE_TOOL, VERIFY_TOOL, compareDesigns, verifyContract } from "./design-verification.ts";
+import { QUALITY_TOOL, evaluateRouting } from "./routing-quality.ts";
+import { TOLERANCE_TOOL, simulateTolerances } from "./tolerance.ts";
+import { LOOKUP_TOOL, lookupBoardPart } from "./board-lookup.ts";
 import { INTENT_TOOL, saveIntent } from "./design-intent.ts";
 import { SCHEMATIC_TOOL, createSchematic } from "./native-schematic.ts";
 import { GEOMETRY_TOOL, inspectGeometry } from "./native-geometry.ts";
@@ -92,6 +97,7 @@ export const EXPORT_LOCAL_TOOL: Tool = {
 };
 
 export const BOARD_TOOLS: Tool[] = [
+  VERIFY_TOOL, COMPARE_TOOL, QUALITY_TOOL, TOLERANCE_TOOL, LOOKUP_TOOL,
   INTENT_TOOL,
   SCHEMATIC_TOOL,
   GEOMETRY_TOOL,
@@ -223,6 +229,11 @@ export async function callBoardTool(ctx: BoardToolContext, name: string, args: R
     switch (name) {
       case "fetch_circuit_world_board":
         return await fetchCircuitWorldBoard(ctx, args, signal);
+      case "compare_designs": return await compareDesigns(ctx, args, signal);
+      case "verify_design_contract": return await verifyContract(ctx, args, signal);
+      case "evaluate_routing_quality": return await evaluateRouting(ctx, args);
+      case "simulate_tolerances": return await simulateTolerances(ctx, args, signal);
+      case "lookup_board_part": return await lookupBoardPart(ctx, args, signal);
       case "save_design_intent": return await saveIntent(ctx, args);
       case "create_schematic_local": return await createSchematic(ctx, args, signal);
       case "inspect_geometry_local": return await inspectGeometry(ctx, args);

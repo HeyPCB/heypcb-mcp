@@ -338,6 +338,8 @@ export async function startFakeHeypcb(opts: FakeOptions = {}): Promise<Fake> {
         return { content: [{ type: "text", text: JSON.stringify(found) }], structuredContent: found, _meta: { heypcb: { billing: { charged: 0.01, balance, unit: "USD" } } } };
       }
       switch (req.params.name) {
+        case "search_parts":
+        case "find_part_model":
         case "echo":
           return { content: [{ type: "text", text: JSON.stringify(args) }], structuredContent: { echoed: args, meta: req.params._meta ?? null } };
         case "refuse":

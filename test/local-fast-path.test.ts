@@ -1,11 +1,11 @@
 /**
- * The fast path the server's instructions (LOCAL_NOTE) give an agent with an
+ * The fast path the optional prompt (WORKFLOW_GUIDE) give an agent with an
  * existing board and a small change, called in the note's own order through
  * the server, against the fake host (a Circuit World copy of the KiCad 10
  * fixture) and the fake kicad-cli: fetch → facts → render → check (the
  * before report) → add the text → check with compare → order files. The
  * check after the edit has a before to compare with; add_text_local says so.
- * First, which text tool LOCAL_NOTE and the two descriptions say is for
+ * First, which text tool WORKFLOW_GUIDE and the two descriptions say is for
  * what: label_local or add_text_local.
  */
 import { test, after } from "node:test";
@@ -18,7 +18,7 @@ import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol
 import { CredentialStore } from "../src/credentials.ts";
 import { LOCAL_TOOLS } from "../src/local-tools.ts";
 import { encodePng } from "../src/png.ts";
-import { LOCAL_NOTE, startServer } from "../src/server.ts";
+import { WORKFLOW_GUIDE, startServer } from "../src/server.ts";
 import { startFakeHeypcb } from "./fake-heypcb.ts";
 import { CLEAN_DRC, CLEAN_ERC, installFakeKicadCli } from "./fake-kicad-cli.ts";
 import { configFor, FIXTURES, TEST_KEY, tmpDir } from "./helpers.ts";
@@ -43,7 +43,7 @@ async function filesOf(dir: string, rel = ""): Promise<Record<string, Buffer>> {
   return out;
 }
 
-/** The tools of LOCAL_NOTE's fast path, in its order: the first word of each step between its arrows. */
+/** The tools of WORKFLOW_GUIDE's fast path, in its order: the first word of each step between its arrows. */
 function fastPath(note: string): string[] {
   const from = note.indexOf("fetch_circuit_world_board");
   const to = note.indexOf("export_local", from);
@@ -53,22 +53,22 @@ function fastPath(note: string): string[] {
     .map((step) => step.trim().split(/\s/)[0]);
 }
 
-test("LOCAL_NOTE and both text tools say when to use add_text_local and when label_local", () => {
+test("WORKFLOW_GUIDE and both text tools say when to use add_text_local and when label_local", () => {
   const description = (name: string) => String(LOCAL_TOOLS.find((t) => t.name === name)?.description ?? "");
   const label = description("label_local");
   const add = description("add_text_local");
   // Each description names the other tool, and what sends the agent there.
   assert.match(label, /short front label \(F\.SilkS[^;]*pcbnew should place and verify[^;]*; for the back, a fab layer, a spot you name \(exact or nearest\)[^.]*, use add_text_local\./);
   assert.match(add, /any side, silkscreen or fab \(F\.SilkS, B\.SilkS, F\.Fab, B\.Fab\), placed exact, nearest or auto, as a byte-exact splice that needs no KiCad Python; use label_local instead for a short front label/);
-  // LOCAL_NOTE: the fast path names add_text_local, and one sentence after it says which text tool is for what.
-  assert.ok(fastPath(LOCAL_NOTE).includes("add_text_local"));
-  const which = LOCAL_NOTE.indexOf("Which text tool: ");
-  assert.ok(which > LOCAL_NOTE.indexOf("export_local kind fab"), "said after the fast path, so its steps stay as they are");
-  assert.match(LOCAL_NOTE.slice(which), /^Which text tool: add_text_local, the fast path's, for text on any silkscreen or fab side[^;]*exact, nearest or auto, as a byte-exact splice that needs no KiCad Python; label_local for a short front label that KiCad 10's pcbnew places and verifies/);
+  // WORKFLOW_GUIDE: the fast path names add_text_local, and one sentence after it says which text tool is for what.
+  assert.ok(fastPath(WORKFLOW_GUIDE).includes("add_text_local"));
+  const which = WORKFLOW_GUIDE.indexOf("Which text tool: ");
+  assert.ok(which > WORKFLOW_GUIDE.indexOf("export_local kind fab"), "said after the fast path, so its steps stay as they are");
+  assert.match(WORKFLOW_GUIDE.slice(which), /^Which text tool: add_text_local, the fast path's, for text on any silkscreen or fab side[^;]*exact, nearest or auto, as a byte-exact splice that needs no KiCad Python; label_local for a short front label that KiCad 10's pcbnew places and verifies/);
 });
 
-test("LOCAL_NOTE's fast path, step by step in its order, ends with a comparison that has a before", skip, async () => {
-  const steps = fastPath(LOCAL_NOTE);
+test("WORKFLOW_GUIDE's fast path, step by step in its order, ends with a comparison that has a before", skip, async () => {
+  const steps = fastPath(WORKFLOW_GUIDE);
   assert.deepEqual(steps, ["fetch_circuit_world_board", "board_facts_local", "render_local", "check_local", "add_text_local", "check_local", "export_local"]);
   assert.ok(steps.indexOf("check_local") < steps.indexOf("add_text_local"), "a check before the edit, so compare has a before");
 
@@ -89,7 +89,9 @@ test("LOCAL_NOTE's fast path, step by step in its order, ends with a comparison 
     await client.close();
     await running.close();
   });
-  assert.ok(client.getInstructions()?.includes(LOCAL_NOTE), "the agent is told the fast path at initialize");
+  assert.ok(!client.getInstructions()?.includes(WORKFLOW_GUIDE));
+  const guide = await client.getPrompt({ name: "heypcb_workflows" });
+  assert.ok(JSON.stringify(guide.messages).includes(WORKFLOW_GUIDE.slice(0, 100)));
   const call = async (name: string, args: Record<string, unknown>) => {
     const r = (await client.request({ method: "tools/call", params: { name, arguments: args } }, CallToolResultSchema)) as CallToolResult;
     assert.equal(r.isError, undefined, `${name}: ${JSON.stringify(r.structuredContent)}`);

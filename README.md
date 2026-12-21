@@ -18,6 +18,90 @@ measure it (`inspect_net`, `inspect_part`, `check_placement`) and go back
 through the board's history (`list_history`, `restore_board`, `redo`).
 Every tool is listed under [Tools](#tools).
 
+## Choose your design tools
+
+The agent chooses how to design, edit and route the board. It can use native
+KiCad, Python, another toolchain or any combination. A saved KiCad project
+is enough to run the local checks below. No HeyPCB account or project
+upload is needed. Detailed workflow examples are available on request in
+the `heypcb_workflows` prompt.
+
+### Verify one design or compare alternatives
+
+Give `verify_design_contract` a saved project and requirements independent
+of the design under test. For example, check a clock board with these arguments.
+
+```json
+{
+  "path": "~/boards/clock",
+  "requiredParts": [
+    {"ref":"R3","value":"56k","pads":[{"pad":"1","net":"/RATE"},{"pad":"2","net":"/TIMING"}]}
+  ],
+  "limits": {
+    "widthMm":58,"heightMm":42,"maxVias":0,"minTrackWidthMm":0.35,
+    "trackLayers":["F.Cu"],"maxOverlapMm":0,"maxWarnings":0
+  }
+}
+```
+
+The check uses the saved checklist too, when present. A caller cannot remove
+its requirements by submitting a subset. It runs KiCad ERC, schematic
+parity and DRC on both stored and refilled copper. Limit checks cover the
+estimated outline box (default tolerance 0.01 mm), track layers, minimum
+width, vias, overlap, unique length (`maxLengthMm`) and warnings. A symbol
+requirement checks root-sheet library IDs. A missing symbol on the root
+sheet remains unverified. Set `simulation` to the arguments of
+`simulate_circuit_local` without `path` for a nominal performance check.
+
+Read `passed` separately from `ok`. A measured failure returns false.
+Missing evidence returns null, including when there are no independent
+criteria or when saved performance targets have no simulation. Check
+`automatedPassed`, `pending` and `manual` for the distinction. Free-text
+instructions stay with the reviewer. Review warnings, project rule exclusions,
+placement and physical fit before fabrication.
+
+For `compare_designs`, replace `path` with `"paths":["~/boards/a","~/boards/b"]`.
+Supply two to five different projects. The first is the baseline for deltas.
+Inspect each candidate's results and refusals. Compare like requirements and
+project rules. A shorter trace can still be a poor choice electrically.
+
+For fast geometry measurements, `evaluate_routing_quality` takes `path`,
+optional exact `nets`, `offset` and `limit`. Totals cover the whole selection.
+It measures repeated collinear track length once per net and layer when
+calculating unique length, even for different widths. Arcs are sampled.
+Bends count two straight segments meeting at their endpoints in different
+directions. Plane geometry and electrical performance need separate checks.
+
+### Simulate tolerances
+
+Use the same arguments as `simulate_circuit_local`, with
+`"tolerances":[{"ref":"C3","percent":20}]`. For one to three automatic
+R, C or L bindings, `simulate_tolerances` runs nominal and every combination
+of minimum and maximum values. Each corner runs locally with fresh inputs.
+No files in the design are edited. Add `"retryStepsMs":[0.125,0.1,0.2]`
+to retry incomplete traces at explicit step sizes. A completed run that
+misses a target remains a failure. Inspect `complete`, each attempt and
+the model warnings. Check the step count and allow enough client time for
+multiple simulations. Endpoint sampling can miss interior extrema.
+
+### Search for a fitted part or 3D model
+
+Call `lookup_board_part` with `{"path":"~/boards/clock","ref":"U1","kind":"model"}`
+to preview the unrotated pad geometry for HeyPCB's `find_part_model` API.
+Use `"kind":"part"` for `search_parts`, which uses the MPN or fitted value.
+An explicit `query` can provide a more precise value and package. Preview
+is local and free. Unsupported pad shapes need measured boxes supplied
+directly to `find_part_model`.
+
+Inspect the outgoing arguments first. Only with permission for the
+transfer and charge, repeat the same call with `sendRevision` set to
+the preview's `revision`. This sends one displayed query to HeyPCB.
+It does not send the project or sync the folder. Normal API sign-in,
+pricing and spending controls apply. Check the returned candidates,
+geometry, transform and licence. A separate `get_part_model` call
+with the selected key and SHA-256 obtains a short-lived STEP link.
+Downloading the model can incur a separate charge.
+
 ## Design with native KiCad and HeyPCB
 
 Install the [local server](#the-local-server-this-package) and choose the
@@ -539,6 +623,11 @@ same names, schemas, results, progress and cancellation. It also adds tools that
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
 | `label_local` | Find room for one front silkscreen label. Apply a reviewed preview with a backup and staged KiCad readback. For text on the back or a fab layer, or at a spot you name, use `add_text_local`. |
 | `repair_local` | Preview targeted PCB fixes offline. Apply selected edits with a backup and refilled KiCad 10 DRC before and after. |
+| `verify_design_contract` | Check independent requirements, stored and refilled copper, parity, ERC and optional simulation. |
+| `compare_designs` | Evaluate two to five project folders with the same checks and report differences. |
+| `evaluate_routing_quality` | Measure straight track overlap, length, vias, bends and widths per net. |
+| `simulate_tolerances` | Sweep passive component tolerances with local ngspice. |
+| `lookup_board_part` | Preview a parts or STEP search for a fitted reference. An explicit send uses the priced HeyPCB API. |
 | `save_design_intent` | Save, read or revise an independent local checklist of parts, pad nets and performance targets. |
 | `create_schematic_local` | Generate a new single sheet from KiCad 10 libraries and check the exported netlist and ERC. |
 | `inspect_geometry_local` | Inspect absolute pad locations, courtyard bounds and estimated room for a placement. |
@@ -793,7 +882,7 @@ The local server uses these routes on the configured HeyPCB API host.
 | `PUT /v1/projects/{id}/files` | Fill an empty KiCad project or upload local changes during sync. |
 | `GET /v1/projects/{id}/exports/{kind}` | Download a file with `save_export`. |
 
-The five native design tools, upload previews, `label_local`, `repair_local`, `check_local`, `export_local`,
+Native design and verification, part lookup previews, upload previews, `label_local`, `repair_local`, `check_local`, `export_local`,
 `render_local`, `board_facts_local`, `add_text_local`, `restore_local`,
 `unbind_kicad_project` and the serial tools run locally. They send no files
 or serial data to HeyPCB. A later sync can upload restored or repaired project files.
@@ -1151,6 +1240,7 @@ npx @heypcb/mcp status      who this computer is signed in as
 
 ### What it does with your computer
 
+- **Verification** reads saved project files and stores reports under `.heypcb/checks`. Part lookup reads the selected board. An authorized search sends the previewed fields to HeyPCB.
 - **Native design** reads and writes a local checklist, reads installed KiCad libraries,
   creates new CAD files in a dedicated folder, measures board geometry, and runs
   local KiCad and ngspice checks in temporary folders. Only the simulator reads
@@ -1225,7 +1315,9 @@ wallet. `estimate` prices an operation before it runs. `whoami` shows the
 balance and, from the local server, what this session has spent. The data
 reads (parts, stock, datasheets, the web, Circuit World and the libraries)
 cost 1¢ to 10¢ each, as [Tools](#tools) lists; a trial's free usage pays
-for them first. The local tools are free, but `fetch_circuit_world_board`
+for them first. Sending a `lookup_board_part` preview with `sendRevision` costs
+the underlying search or model match price. Local verification is free.
+`fetch_circuit_world_board`
 makes its Circuit World copy at `clone_circuit_world_board`'s price.
 
 To restrict spending, pass `--max-spend` for the session or

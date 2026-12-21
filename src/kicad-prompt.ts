@@ -10,13 +10,10 @@ export const KICAD_PROMPT: Prompt = {
 };
 
 export const KICAD_WORKFLOW =
-  "For native KiCad design, keep the editable KiCad files in their folder. Use your own Python, pcbnew, geometry and routing tools. " +
-  "Use save_design_intent to read or keep the original brief, requiredParts, pad nets and performance targets. Never overwrite it to silence a failure. " +
-  "Use create_schematic_local for a new label-wired sheet in an empty folder. Use inspect_geometry_local on the saved board and route_nets_local to preview selected airwires. " +
-  "Inspect the preview before applying its revision. Use simulate_circuit_local for circuits with explicit trusted models and limits. Save edits before checking. " +
-  "Run review_kicad_project with the saved checklist or explicit requiredParts before and after edits, and inspect render_local. " +
-  "With upload permission, use open_kicad_project to bind the folder. Use its project id for HeyPCB calls, which sync files. " +
-  "Review hosted costs first. Do not publish or delegate the design unless requested.";
+  "Choose your own implementation and verification methods. Native KiCad, Python with pcbnew and external design tools are all valid. " +
+  "Preserve the brief independently and keep existing work intact. Any saved KiCad candidate can be checked with verify_design_contract, " +
+  "compared with compare_designs or measured with evaluate_routing_quality. Use simulation when trusted models and test limits are available. " +
+  "For optional parts or 3D lookup, lookup_board_part previews the exact API query. Obtain authorization before sending, spending, syncing, delegating or publishing.";
 
 export function kicadPrompt(args?: Record<string, string>): GetPromptResult {
   if (!args?.brief?.trim()) throw new McpError(ErrorCode.InvalidParams, "brief is required");
@@ -24,10 +21,8 @@ export function kicadPrompt(args?: Record<string, string>): GetPromptResult {
     "Design brief: " + args.brief,
     ...(args.path ? ["KiCad project: " + args.path] : []),
     KICAD_WORKFLOW,
-    "For an existing board inspect board_facts_local and save a baseline. Keep existing placement, copper and user edits unless the brief changes them. For a new board create the native project and schematic locally.",
-    "With authorized HeyPCB access, resolve critical components before layout using search_parts, get_part, read_datasheet and list_blocks. Confirm each pin map and land pattern. Record any part you cannot source or place. Do not infer requirements solely from what survived in the board.",
-    "When synced, save_checkpoint before risky changes. Use check_placement before routing. Use inspect_net and check_routing against the declared constraints. Use route_board on selected nets only if routing assistance is wanted. Reload changed files before editing. Stop on sync conflicts and preserve both copies.",
-    "Run the authorized hosted checks with check_board kind verify, check_stock and check_board kind fab. Recheck the final local files after sync. Report local results, excluded findings, hosted revision, missing checks and fabrication blockers separately. A routed board may still be incomplete. Export with export_local when requested.",
+    "Optional checks include review_kicad_project locally and check_board or check_stock on HeyPCB. With permission, open_kicad_project binds a folder for two-way sync. New local edits can go up before a hosted call.",
+    "Report the method, the checks that ran on the final files, assumptions, failures and missing evidence. Stop on sync conflicts and preserve both copies.",
   ].join("\n\n");
   return { messages: [{ role: "user", content: { type: "text", text } }] };
 }

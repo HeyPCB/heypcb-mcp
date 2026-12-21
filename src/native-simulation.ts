@@ -39,7 +39,7 @@ const device = z.discriminatedUnion("kind", [
   z.strictObject({ ref: field, kind: z.literal("switch"), closeMs: z.number().nonnegative(), openMs: z.number().positive() }),
   z.strictObject({ ref: field, kind: z.literal("omit"), reason: field }),
 ]);
-const request = z.strictObject({
+export const simulationRequest = z.strictObject({
   path: z.string().min(1),
   ground: field,
   supplies: z
@@ -61,12 +61,12 @@ const request = z.strictObject({
   probes: z.array(field).min(1).max(16),
   targets: z.array(target).max(64).optional().describe("Additional pass/fail limits. All saved performance limits also apply."),
 });
-type Input = z.infer<typeof request>;
+type Input = z.infer<typeof simulationRequest>;
 export const SIMULATION_TOOL = localTool(
   "simulate_circuit_local",
   "Simulate a KiCad circuit",
   "Export a single KiCad sheet, bind RLC parts and explicit devices, run a bounded ngspice transient and check performance targets. Uses trusted subcircuits only from HEYPCB_SPICE_MODELS. Returns samples and measured limits, never a hardware guarantee.",
-  request,
+  simulationRequest,
   true,
 );
 
@@ -130,7 +130,7 @@ async function trusted(file: string, dir: string) {
   return { file, digest, safe, names };
 }
 
-async function makeDeck(a: Input, exported: Awaited<ReturnType<typeof netlist>>, dir: string, probes: string[]) {
+async function makeDeck(a: Input, exported: Awaited<ReturnType<typeof netlist>>, dir: string, probes: string[], scale: ReadonlyMap<string, number>) {
   const nodes = new Map<string, string>();
   for (const name of exported.names) nodes.set(name, name === a.ground ? "0" : "n" + (nodes.size + 1));
   const node = (n: string) =>
@@ -142,6 +142,10 @@ async function makeDeck(a: Input, exported: Awaited<ReturnType<typeof netlist>>,
   if (devices.size !== (a.devices ?? []).length) stop("duplicate_model", "Bind every reference at most once.");
   const models = new Map<string, Awaited<ReturnType<typeof trusted>>>();
   const omissions: { ref: string; reason: string }[] = [];
+  for (const ref of scale.keys()) {
+    if (!exported.parts.has(ref) || !/^[RCL]\d+$/.test(ref) || devices.has(ref))
+      stop("unsupported_variation", "Vary an automatically bound R, C or L present in the KiCad netlist. Check " + ref);
+  }
   let i = 0;
   for (const [ref, p] of exported.parts) {
     i++;
@@ -166,7 +170,9 @@ async function makeDeck(a: Input, exported: Awaited<ReturnType<typeof netlist>>,
       const n = passive(p.value, ref[0]);
       if (n === null)
         stop("invalid_passive", "Cannot interpret " + ref + " value.", "Use a positive numeric value with engineering units.");
-      lines.push(ref[0] + i + " " + two() + " " + n);
+      const scaled = n * (scale.get(ref) ?? 1);
+      if (!Number.isFinite(scaled) || scaled <= 0) stop("invalid_passive", "Out of range value on " + ref);
+      lines.push(ref[0] + i + " " + two() + " " + scaled);
     } else if (d.kind === "subcircuit") {
       if (!models.has(d.modelFile)) {
         if (models.size >= 8) stop("model_limit", "Use up to eight libraries.");
@@ -332,8 +338,8 @@ async function transient(dir: string, columns: number, stopMs: number, signal?: 
   return { rows, diagnostic };
 }
 
-export async function simulateCircuit(ctx: BoardToolContext, args: unknown, signal?: AbortSignal) {
-  const a = validated(request, args);
+export async function runTransient(ctx: BoardToolContext, args: unknown, signal?: AbortSignal, scale: ReadonlyMap<string, number> = new Map()) {
+  const a = validated(simulationRequest, args);
   const p = await projectFiles(a.path, ctx.home);
   if (!p.schematic) stop("sheet_missing", "Expected a root schematic.");
   const saved = await readIntent(p.root);
@@ -352,7 +358,7 @@ export async function simulateCircuit(ctx: BoardToolContext, args: unknown, sign
     const file = path.join(dir, p.stem + ".kicad_sch");
     await fs.writeFile(file, data);
     const exported = await netlist(cli, dir, file, signal);
-    const bindings = await makeDeck(a, exported, dir, probes);
+    const bindings = await makeDeck(a, exported, dir, probes, scale);
     const { rows, diagnostic } = await transient(dir, probes.length, a.stopMs, signal);
     const threshold = a.thresholdV ?? a.supplies[0].volts / 2;
     const measurements = probes.map((net, i) => ({ net, ...measure(rows, i + 1, threshold, 0, a.stopMs) }));
@@ -366,7 +372,7 @@ export async function simulateCircuit(ctx: BoardToolContext, args: unknown, sign
     )
       stop("project_changed", "The schematic or checklist changed while simulating.");
     const stride = Math.max(1, Math.ceil(rows.length / 200));
-    return okResult({
+    return {
       schematicSha256: sha256(data),
       intentRevision: saved?.revision,
       bindings,
@@ -378,8 +384,12 @@ export async function simulateCircuit(ctx: BoardToolContext, args: unknown, sign
       columns: ["ms", ...probes],
       samples: rows.filter((_, i) => i % stride === 0 || i === rows.length - 1),
       note: "Nominal circuit simulation only. Samples decimated for display. Frequency and duty use complete rising-edge cycles. Inspect warnings and omissions before relying on results.",
-    });
+    };
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+}
+
+export async function simulateCircuit(ctx: BoardToolContext, args: unknown, signal?: AbortSignal) {
+  return okResult(await runTransient(ctx, args, signal));
 }

@@ -669,3 +669,33 @@ test("review still checks the saved brief with no parts supplied and when a call
     assert.deepEqual(review.body.requirements.issues.map((i: { reason: string }) => i.reason).sort(), ["missing_part", "value_mismatch"]);
   }
 });
+
+test("contract checks distinguish absent, violated, manual and satisfied requirements", skip, async () => {
+  const home = tmpDir();
+  const root = await copyFixture("blinky2", home);
+  await fake!.set({ drc: [CLEAN_DRC], erc: [CLEAN_ERC] });
+  const verify = async (extra = {}) => (await call(home, "verify_design_contract", { path: root, ...extra })).body;
+  assert.equal((await verify()).passed, null);
+  assert.equal((await verify({ requiredParts: [{ ref: "R1" }] })).passed, true);
+  assert.equal((await verify({ requiredParts: [{ ref: "R404" }] })).passed, false);
+  const saved = await call(home, "save_design_intent", { path: root, intent: {
+    brief: "Indicator", requiredParts: [{ ref: "R1" }], constraints: ["Keep the LED visible"],
+  } });
+  assert.ok(saved.body.saved);
+  const v = await verify();
+  assert.equal(v.automatedPassed, true);
+  assert.equal(v.passed, null);
+  assert.deepEqual(v.manual, ["Keep the LED visible"]);
+});
+test("comparison uses one brief across candidates and refuses duplicate paths", skip, async () => {
+  const home = tmpDir();
+  const a = await copyFixture("blinky2", home);
+  const b = await copyFixture("blinky2", path.join(home, "copy"));
+  await fake!.set({ drc: [CLEAN_DRC], erc: [CLEAN_ERC] });
+  const compare = async (paths: string[]) => (await call(home, "compare_designs", { paths, requiredParts: [{ ref: "R1" }] })).body;
+  assert.equal((await compare([a, a])).code, "duplicate_candidate");
+  const result = await compare([a, b]);
+  assert.deepEqual(result.candidates.map((c: Body) => c.passed), [true, true]);
+  assert.equal(result.deltas[1].uniqueLengthMm, 0);
+  assert.equal(result.deltas[1].opens, 0);
+});
