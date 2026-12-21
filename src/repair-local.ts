@@ -82,14 +82,14 @@ export function readIssue(v: {
   return issue;
 }
 
-async function inspect(cli: KicadCli, stem: string, files: Snapshot, signal?: AbortSignal): Promise<Inspection> {
+export async function inspect(cli: KicadCli, stem: string, files: Snapshot, signal?: AbortSignal, refill = true): Promise<Inspection> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "heypcb-repair-"));
   try {
     const file = path.join(dir, stem + ".kicad_pcb"), out = path.join(dir, "report.json");
     await fs.writeFile(file, files.text);
     await fs.writeFile(path.join(dir, stem + ".kicad_pro"), files.project);
     if (files.rules) await fs.writeFile(path.join(dir, stem + ".kicad_dru"), files.rules);
-    const result = await run(cli.bin, ["pcb", "drc", "--refill-zones", "--all-track-errors", "--format", "json", "--severity-all", "--units", "mm", "-o", out, file], { signal, cwd: dir });
+    const result = await run(cli.bin, ["pcb", "drc", ...(refill ? ["--refill-zones"] : []), "--all-track-errors", "--format", "json", "--severity-all", "--units", "mm", "-o", out, file], { signal, cwd: dir });
     const text = await fs.readFile(out, "utf8").catch(() => null);
     const check = readCheckResult("drc", result, text, path.basename(file), cli);
     // check.findings is capped for display. The guard needs every row and its item IDs.
@@ -109,7 +109,7 @@ function counts({ errors, warnings, opens }: Inspection) {
 function signature(f: Issue) {
   return JSON.stringify([f.severity, f.type, f.aggregate ? [f.aggregate.rule, f.aggregate.nets] : f.ids]);
 }
-export function improves(before: Inspection, after: Inspection, edits: Proposal[]): boolean {
+export function improves(before: Inspection, after: Inspection, edits: Pick<Proposal, "kind" | "geometry" | "evidence">[]): boolean {
   if (!edits.length || after.errors > before.errors || after.opens > before.opens || after.warnings > before.warnings) return false;
   // An overlapping cap already conducts. Only this explicitly identified
   // geometry repair may pass without reducing the DRC error count.

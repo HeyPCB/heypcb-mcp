@@ -43,7 +43,7 @@ before and after an edit with the same expectations.
 Use the exact board net name, including a sheet prefix if present. You can
 also require an exact `footprint` library ID. An absent, duplicated, unfitted
 or BOM-excluded required part fails the review even when KiCad finds no
-open connections. Omit the list and `requirements.passed` is null.
+open connections. With neither a saved nor a supplied list, `requirements.passed` is null.
 The tool compares the saved fields only. It cannot prove that a part is
 genuine, that every requirement was supplied or that the circuit will work.
 
@@ -60,6 +60,91 @@ check uses one board unless you pass a different `quantity`. Use HeyPCB for part
 placement, routing and sourcing, then run `check_board` with `verify` and
 `fab`. Hosted calls can cost money. Recheck locally after a sync and
 resolve any missing checks or fabrication blockers before ordering.
+
+### From an independent brief to a local test
+
+Start with a dedicated folder. `save_design_intent` writes a versioned checklist
+to `.heypcb/design-intent.json`. A call with just `path` reads it. To replace
+it, send the complete `intent` with `expectedRevision` from that read. Keep one
+design per folder. Review checks the saved references, values, footprints
+and pad nets automatically, even if you add checks for the current turn.
+Mechanical constraints remain instructions for review. Simulation limits
+are checked separately when you run the simulator.
+
+For example, save this divider before creating either CAD file.
+
+```json
+{
+  "path": "~/boards/divider",
+  "intent": {
+    "brief": "Divide 5 V in half at a high-impedance output.",
+    "requiredParts": [
+      {"ref":"J1","symbol":"Connector_Generic:Conn_01x03","value":"IN GND OUT","footprint":"Connector_PinHeader_2.54mm:PinHeader_1x03_P2.54mm_Vertical","pads":[{"pad":"1","net":"VIN"},{"pad":"2","net":"GND"},{"pad":"3","net":"/OUT"}]},
+      {"ref":"R1","symbol":"Device:R","value":"10k","footprint":"Resistor_SMD:R_0603_1608Metric","pads":[{"pad":"1","net":"VIN"},{"pad":"2","net":"/OUT"}]},
+      {"ref":"R2","symbol":"Device:R","value":"10k","footprint":"Resistor_SMD:R_0603_1608Metric","pads":[{"pad":"1","net":"/OUT"},{"pad":"2","net":"GND"}]}
+    ],
+    "performance": [{"net":"/OUT","metric":"meanV","fromMs":2,"min":2.49,"max":2.51}]
+  }
+}
+```
+
+Call `create_schematic_local` with the same path and `name: "Divider"`.
+It creates a new KiCad 10 project and a single editable, label-wired sheet
+in an empty folder or one containing only `.heypcb`. It accepts up to 64
+single-unit symbols. Supply `parts` explicitly or include the full symbol,
+footprint and pin map in the saved list. Use a leading slash for root-sheet
+labels, plain names for global nets, and `~` for an intentional no-connect.
+List actual external supplies in `powerNets` only when ERC needs a power
+flag. KiCad exports the netlist for pin-by-pin comparison before saving.
+Inspect the sheet for visual readability. The tool creates no PCB.
+For nonstandard library installations, set `KICAD10_SYMBOL_DIR` and
+`KICAD10_FOOTPRINT_DIR` in the server environment.
+
+Run `simulate_circuit_local` with the following arguments.
+
+```json
+{
+  "path":"~/boards/divider","ground":"GND","supplies":[{"net":"VIN","volts":5,"riseMs":1}],
+  "devices":[{"ref":"J1","kind":"omit","reason":"External connection represented by the voltage source"}],
+  "probes":["/OUT"],"stopMs":10
+}
+```
+
+Simulation needs a standalone KiCad sheet and ngspice on PATH or at
+`HEYPCB_NGSPICE`. It exports connectivity with KiCad in a temporary folder,
+interprets ordinary numbered two-pin R, C and L parts with positive values,
+and requires explicit bindings for other devices. Use literal values and
+net names. Supply `kind: "link"` with `closed`, `"switch"` with `closeMs` and
+`openMs`, or `"diode"` with the anode and cathode pin numbers. External
+subcircuits are opt-in. Set `HEYPCB_SPICE_MODELS` to an absolute, separate
+directory of trusted, reviewed simulator libraries. Keep untrusted project
+files out of it. A subcircuit binding takes `ref`, `kind: "subcircuit"`,
+`modelFile` (a simple .lib, .cir or .mod filename), `name` and `pins` in
+the model's port order. Check the vendor model and package pinout.
+The tool never runs a project-supplied control script. Use standalone
+libraries without nested includes. It runs a transient for up to 60 s of
+simulated time with a 60 s process limit. Its response includes model
+hashes, omissions, warnings and decimated samples. Additional `targets`
+and saved `performance` limits both apply. Limits accept min and/or max
+with optional fromMs and toMs. The five metrics are frequencyHz,
+dutyPercent, minV, maxV and meanV. A missing cycle fails a frequency
+target. With no limits the verdict is null. Review initialization,
+thresholds, warnings and the physical circuit before relying on a result.
+
+For a placed PCB, `inspect_geometry_local` accepts `refs`, `net`, `offset`,
+`limit` and a rectangular `probe` with center x/y, width, height and optional
+side and clearance in mm. It reports pad centers and estimated free space
+from the outline and bounding boxes. Check detailed clearances with KiCad.
+
+Use `route_nets_local` with `path` and ordered `nets` such as `["/OUT"]`
+to preview a bounded, single-layer grid search. It targets KiCad airwires
+on F.Cu or B.Cu with accessible pad, track or via endpoints. It can add
+tracks only. It cannot change layers, tune pairs, move parts or rip up
+existing copper. Review the proposed points, untouched nets, DRC counts
+and stored-fill checks. To save, close the board in KiCad and repeat
+the same arguments with `applyRevision` from the preview. A different
+board, rule set or route requires a new preview. Apply writes a backup
+before the atomic swap. Always review the saved project again.
 
 ## Two ways to design
 
@@ -454,7 +539,12 @@ same names, schemas, results, progress and cancellation. It also adds tools that
 | `save_export` | Saves Gerbers, the KiCad project, BOM, pick-and-place (CPL) or STEP into a folder here, atomically, and returns the file's path. |
 | `label_local` | Find room for one front silkscreen label. Apply a reviewed preview with a backup and staged KiCad readback. For text on the back or a fab layer, or at a spot you name, use `add_text_local`. |
 | `repair_local` | Preview targeted PCB fixes offline. Apply selected edits with a backup and refilled KiCad 10 DRC before and after. |
-| `review_kicad_project` | Check required parts and pad nets on the native board, run refilled DRC, schematic parity and ERC, and see which HeyPCB checks to run next. Free and local. |
+| `save_design_intent` | Save, read or revise an independent local checklist of parts, pad nets and performance targets. |
+| `create_schematic_local` | Generate a new single sheet from KiCad 10 libraries and check the exported netlist and ERC. |
+| `inspect_geometry_local` | Inspect absolute pad locations, courtyard bounds and estimated room for a placement. |
+| `route_nets_local` | Preview and apply additive single-layer routes with KiCad 10 DRC, revision guards and a backup. |
+| `simulate_circuit_local` | Run a local ngspice transient on a KiCad netlist with explicit device bindings and test limits. |
+| `review_kicad_project` | Check saved and supplied required parts and pad nets on the native board, run refilled DRC, schematic parity and ERC, and see which HeyPCB checks to run next. Free and local. |
 | `check_local` | KiCad's own DRC, ERC or both at once (`drc_erc`) on the project here, with `kicad-cli`: free, no network. Each report is kept in `.heypcb/checks/`, so the same files answer at once, and `compare: true` lists the findings new and gone since the last check ([see below](#change-an-existing-board-on-this-computer)). A fast pre-check; `check_board` stays the full verification. |
 | `export_local` | Gerbers (+ drill, plated and non-plated apart), BOM, pick-and-place or STEP from the project here, with `kicad-cli`, or every order file at once (`fab`: the Gerbers zip, `BOM.csv` and `CPL.csv`). The BOM has one row per distinct part, with the design's own part numbers; the CPL places those parts, in a board house's columns ([see below](#change-an-existing-board-on-this-computer)). `name` names a single output. |
 | `restore_local` | Puts back files a sync backed up before HeyPCB's changes replaced them. |
@@ -468,8 +558,8 @@ same names, schemas, results, progress and cancellation. It also adds tools that
 | `serial_write` | Sends a line (or text with no line ending) to an open port. |
 | `serial_close` | Closes a port and hands back what was not read yet. |
 
-It needs Node.js 18 or newer and nothing else. Everything it uses is bundled
-into one file. `check_local` and `export_local` also need KiCad 8 or newer
+The server needs Node.js 18 or newer. Its JavaScript dependencies are bundled
+into one file. The native design workflow above lists its external tools. `check_local` and `export_local` also need KiCad 8 or newer
 installed (`kicad-cli` on `PATH`, or in KiCad's standard install folder), and
 `render_local` KiCad 9 or newer. `board_facts_local` and `add_text_local`
 need no KiCad. The serial tools run on macOS and Linux and use the system's
@@ -703,7 +793,7 @@ The local server uses these routes on the configured HeyPCB API host.
 | `PUT /v1/projects/{id}/files` | Fill an empty KiCad project or upload local changes during sync. |
 | `GET /v1/projects/{id}/exports/{kind}` | Download a file with `save_export`. |
 
-Upload previews, `label_local`, `repair_local`, `check_local`, `export_local`,
+The five native design tools, upload previews, `label_local`, `repair_local`, `check_local`, `export_local`,
 `render_local`, `board_facts_local`, `add_text_local`, `restore_local`,
 `unbind_kicad_project` and the serial tools run locally. They send no files
 or serial data to HeyPCB. A later sync can upload restored or repaired project files.
@@ -1061,6 +1151,12 @@ npx @heypcb/mcp status      who this computer is signed in as
 
 ### What it does with your computer
 
+- **Native design** reads and writes a local checklist, reads installed KiCad libraries,
+  creates new CAD files in a dedicated folder, measures board geometry, and runs
+  local KiCad and ngspice checks in temporary folders. Only the simulator reads
+  the trusted model directory. See [the local workflow](#from-an-independent-brief-to-a-local-test).
+
+
 - **Reads** a project's files when you call `upload_project`,
   `open_kicad_project`, `label_local`, `repair_local`, `check_local`, `export_local`,
   `render_local`, `board_facts_local` or `add_text_local`, and before each
@@ -1079,7 +1175,7 @@ npx @heypcb/mcp status      who this computer is signed in as
   `exports/` for `export_local`. It never writes outside the project folder
   there, never through a link that leads out of it, and never over a file
   you changed since the last sync.
-- **Writes** the selected PCB on a successful `label_local` or `repair_local` apply, or an
+- **Writes** the selected PCB on a successful `label_local`, `route_nets_local` or `repair_local` apply, or an
   `add_text_local` call without `dryRun`, and saves
   the original beside it as `.heypcb-<id>.kicad_pcb.bak`. Preview never
   changes the project. Temporary DRC files are removed after each check.

@@ -5,6 +5,16 @@ remote server and change there, whichever version of this package you run.
 Each release also lists the tool changes since the previous release that an
 agent will notice.
 
+## 0.3.0
+
+Author: tinker33
+
+- Save the original brief, fitted parts, pad nets and performance limits with `save_design_intent`. Local review checks the saved parts even when the caller leaves them out.
+- Create an editable KiCad 10 sheet from installed libraries with `create_schematic_local`. Verify pins against the exported netlist and run ERC before saving.
+- Measure absolute pads, courtyards and estimated placement space with `inspect_geometry_local`.
+- Preview and apply single-layer tracks with `route_nets_local`. KiCad checks both refilled and stored copper before a revision-guarded write with a backup.
+- Run `simulate_circuit_local` against an exported netlist with ngspice. Compare voltage, frequency and duty cycle with saved limits. External subcircuits need a trusted model directory.
+
 ## 0.2.0
 
 Author: tinker33

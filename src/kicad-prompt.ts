@@ -11,8 +11,10 @@ export const KICAD_PROMPT: Prompt = {
 
 export const KICAD_WORKFLOW =
   "For native KiCad design, keep the editable KiCad files in their folder. Use your own Python, pcbnew, geometry and routing tools. " +
-  "Preserve the brief as a checklist of functions, parts, expected pad nets, routing and mechanical limits. Save edits before checking. " +
-  "Run review_kicad_project with requiredParts from that checklist before and after edits, and inspect render_local. " +
+  "Use save_design_intent to read or keep the original brief, requiredParts, pad nets and performance targets. Never overwrite it to silence a failure. " +
+  "Use create_schematic_local for a new label-wired sheet in an empty folder. Use inspect_geometry_local on the saved board and route_nets_local to preview selected airwires. " +
+  "Inspect the preview before applying its revision. Use simulate_circuit_local for circuits with explicit trusted models and limits. Save edits before checking. " +
+  "Run review_kicad_project with the saved checklist or explicit requiredParts before and after edits, and inspect render_local. " +
   "With upload permission, use open_kicad_project to bind the folder. Use its project id for HeyPCB calls, which sync files. " +
   "Review hosted costs first. Do not publish or delegate the design unless requested.";
 

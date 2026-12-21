@@ -652,3 +652,20 @@ test("native review does not combine inventory with a check of changed files", s
   assert.equal(r.body.code, "project_changed");
   assert.equal(r.body.localPassed, undefined);
 });
+
+test("review still checks the saved brief with no parts supplied and when a caller supplies a subset", skip, async () => {
+  const home = tmpDir();
+  const root = await copyFixture("blinky2", home);
+  await fake!.set({ drc: [CLEAN_DRC], erc: [CLEAN_ERC] });
+  const intent = { brief: "Two resistors and a driver", requiredParts: [{ ref: "U1" }, { ref: "R1", value: "560k" }] };
+  const saved = await call(home, "save_design_intent", { path: root, intent });
+  assert.ok(saved.body.saved);
+  for (const extra of [{}, { requiredParts: [{ ref: "R1" }] }]) {
+    const review = await call(home, "review_kicad_project", { path: root, ...extra });
+    assert.equal(review.body.localPassed, false);
+    assert.equal(review.body.checks.passed, true);
+    assert.equal(review.body.intent.revision, saved.body.revision);
+    assert.equal(review.body.requirements.checked, 2);
+    assert.deepEqual(review.body.requirements.issues.map((i: { reason: string }) => i.reason).sort(), ["missing_part", "value_mismatch"]);
+  }
+});

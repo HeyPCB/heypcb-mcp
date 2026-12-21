@@ -20,6 +20,11 @@ import type { Spend } from "./billing.ts";
 import type { Config } from "./config.ts";
 import { addTextLocal, TEXT_LAYERS } from "./board-edit.ts";
 import { labelPackage } from "./label-package.ts";
+import { INTENT_TOOL, saveIntent } from "./design-intent.ts";
+import { SCHEMATIC_TOOL, createSchematic } from "./native-schematic.ts";
+import { GEOMETRY_TOOL, inspectGeometry } from "./native-geometry.ts";
+import { ROUTE_TOOL, routeNets } from "./native-route.ts";
+import { SIMULATION_TOOL, simulateCircuit } from "./native-simulation.ts";
 import { REVIEW_PROJECT_TOOL, reviewProject } from "./review-project.ts";
 import { projectFacts } from "./board-facts.ts";
 import { CHECK_KINDS, checkLocal, EXPORT_LOCAL_KINDS, exportLocal, projectFiles, renderLocal, type Progress } from "./kicad-local.ts";
@@ -87,6 +92,11 @@ export const EXPORT_LOCAL_TOOL: Tool = {
 };
 
 export const BOARD_TOOLS: Tool[] = [
+  INTENT_TOOL,
+  SCHEMATIC_TOOL,
+  GEOMETRY_TOOL,
+  ROUTE_TOOL,
+  SIMULATION_TOOL,
   REVIEW_PROJECT_TOOL,
   {
     name: "fetch_circuit_world_board",
@@ -213,6 +223,11 @@ export async function callBoardTool(ctx: BoardToolContext, name: string, args: R
     switch (name) {
       case "fetch_circuit_world_board":
         return await fetchCircuitWorldBoard(ctx, args, signal);
+      case "save_design_intent": return await saveIntent(ctx, args);
+      case "create_schematic_local": return await createSchematic(ctx, args, signal);
+      case "inspect_geometry_local": return await inspectGeometry(ctx, args);
+      case "route_nets_local": return await routeNets(ctx, args, signal);
+      case "simulate_circuit_local": return await simulateCircuit(ctx, args, signal);
       case "review_kicad_project":
         return await reviewProject(ctx, args, signal);
       case "board_facts_local": {
